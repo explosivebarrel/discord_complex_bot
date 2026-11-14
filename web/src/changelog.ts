@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.07.00";
+export const BOT_VERSION = "v3.07.01";
 
 export interface ChangelogBlock {
   version: string;
@@ -17,8 +17,20 @@ export interface ChangelogBlock {
 
 export const CHANGELOG: ChangelogBlock[] = [
   {
+    version: "v3.07.01",
+    commit: "2abf5af",
+    date: "2026-11-15",
+    title: "Userscript VK resolution badges & recorder bot token sanitization",
+    points: [
+      "Userscript v1.2.2: explicit resolution badges in the track list ('VK: direct' for instant cached stream URLs vs 'VK: resolver' for background headless resolution via vk-resolver)",
+      "Bot token sanitization: automatically strips quotes, whitespace, and non-printable control characters (\\r, \\n, 0x00-0x1F, 0x7F) from RECORDER_BOT_TOKEN and DISCORD_BOT_TOKEN, preventing aiohttp header injection exceptions",
+      "Recorder error recovery: proper reset of client instance and background task references on startup failure, preventing stale client locks on subsequent /record start attempts",
+      "Automated test coverage: added test_clean_token_strips_control_characters_and_quotes and verified userscript v1.2.2 contract in test_api_integration",
+    ],
+  },
+  {
     version: "v3.07.00",
-    commit: "647991e",
+    commit: "2491a1a",
     date: "2026-11-15",
     title: "Draggable userscript queue button, silent VK enqueuing, architectural refactoring & production readiness",
     points: [
