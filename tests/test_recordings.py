@@ -625,3 +625,16 @@ async def test_recording_audio_rejects_path_traversal(recordings_api, db, config
     res = await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{rid}/audio?user_id=../secret")
     assert res.status_code == 400
     assert res.json()["detail"] == "Invalid user_id parameter"
+
+
+def test_clean_token_strips_control_characters_and_quotes() -> None:
+    from app.core.config import _clean_token
+
+    dirty = "  \"MTU3MDA1NDAw.GejQ2K\r\n\t\x00\x1b\"  "
+    cleaned = _clean_token(dirty)
+    assert cleaned == "MTU3MDA1NDAw.GejQ2K"
+    assert "\r" not in cleaned
+    assert "\n" not in cleaned
+    assert '"' not in cleaned
+    assert "'" not in cleaned
+

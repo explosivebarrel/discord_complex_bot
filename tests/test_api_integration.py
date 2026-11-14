@@ -506,12 +506,14 @@ async def test_extension_userscript_endpoint(api) -> None:
     res = await client.get("/extension/queue.user.js")
     assert res.status_code == 200
     assert "text/javascript" in res.headers["content-type"]
-    assert "// @version      1.2.1" in res.text
+    assert "// @version      1.2.2" in res.text
     assert "@updateURL" in res.text
     assert "@downloadURL" in res.text
     assert "getSiteKey" in res.text
     assert "getStoredPillPos" in res.text
     assert "dcbot_pill_positions" in res.text
     assert "applyPillPos" in res.text
+    assert "VK: direct" in res.text
+    assert "VK: resolver" in res.text
     assert "VK: добавление в очередь без запуска плеера на странице" in res.text
 

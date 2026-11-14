@@ -1507,8 +1507,12 @@
       cat.textContent = "Треки";
       body.appendChild(cat);
       for (const t of page.tracks) {
+        const tag =
+          t.source === "vk"
+            ? (t.stream_url ? "VK: direct" : "VK: resolver")
+            : (t.source ? t.source.toUpperCase() : undefined);
         body.appendChild(
-          rowEl(t.title || t.query, t.source ? t.source.toUpperCase() : undefined, () => {
+          rowEl(t.title || t.query, tag, () => {
             log("клик по треку из панели: " + (t.title || t.query).slice(0, 60));
             panel.classList.remove("open");
             if (t.source === "vk") {

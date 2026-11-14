@@ -135,9 +135,10 @@ class RecorderService:
         """
         if self._client is not None:
             return self._client
-        token = (self.config.recorder_bot_token or "").strip()
+        raw_token = self.config.recorder_bot_token or ""
+        token = "".join(c for c in str(raw_token).strip().strip("\"'") if 32 < ord(c) < 127)
         if not token:
-            raise RecordingError("RECORDER_BOT_TOKEN is not configured.")
+            raise RecordingError("RECORDER_BOT_TOKEN is not configured or contains invalid characters.")
         client = discord.Client(intents=discord.Intents.default())
         self._client = client
         task = asyncio.create_task(client.start(token), name="recorder-client")
@@ -156,7 +157,11 @@ class RecorderService:
                 return client
             if task.done():
                 exc = task.exception()
+                self._client = None
+                self._client_task = None
                 raise RecordingError(f"The recorder bot failed to start: {exc}")
+        self._client = None
+        self._client_task = None
         raise RecordingError("The recorder bot did not come online in time.")
 
     # --- lifecycle ---

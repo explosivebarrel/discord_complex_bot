@@ -63,6 +63,13 @@ class Config:
     analytics_website_id: str = ""
 
 
+def _clean_token(value: str | None) -> str:
+    if not value:
+        return ""
+    # Strip quotes, whitespace, and filter out any non-printable/control chars (0x00-0x1F, 0x7F)
+    return "".join(c for c in str(value).strip().strip("\"'") if 32 < ord(c) < 127)
+
+
 def load_config() -> Config:
     load_dotenv(BASE_DIR / ".env")
     base_url_value = os.getenv("BASE_URL", "http://localhost:8000")
@@ -77,7 +84,7 @@ def load_config() -> Config:
             db_url = f"{scheme}:///{db_path.as_posix()}"
         db_path.parent.mkdir(parents=True, exist_ok=True)
     return Config(
-        discord_bot_token=os.getenv("DISCORD_BOT_TOKEN", "").strip(),
+        discord_bot_token=_clean_token(os.getenv("DISCORD_BOT_TOKEN")),
         discord_client_id=os.getenv("DISCORD_CLIENT_ID", "").strip(),
         discord_client_secret=os.getenv("DISCORD_CLIENT_SECRET", "").strip(),
         discord_redirect_uri=os.getenv(
@@ -103,7 +110,7 @@ def load_config() -> Config:
         transcribe_model=os.getenv("TRANSCRIBE_MODEL", "small").strip(),
         transcribe_language=os.getenv("TRANSCRIBE_LANGUAGE", "").strip(),
         transcribe_threads=int(os.getenv("TRANSCRIBE_THREADS", "2").strip()),
-        recorder_bot_token=os.getenv("RECORDER_BOT_TOKEN", "").strip(),
+        recorder_bot_token=_clean_token(os.getenv("RECORDER_BOT_TOKEN")),
         record_debug=os.getenv("RECORD_DEBUG", "").strip().lower() in ("1", "true", "yes"),
         wav_retention_days=int(os.getenv("WAV_RETENTION_DAYS", "7").strip()),
         recording_max_hours=int(os.getenv("RECORDING_MAX_HOURS", "6").strip()),
