@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.06.00";
+export const BOT_VERSION = "v3.07.00";
 
 export interface ChangelogBlock {
   version: string;
@@ -16,6 +16,24 @@ export interface ChangelogBlock {
 }
 
 export const CHANGELOG: ChangelogBlock[] = [
+  {
+    version: "v3.07.00",
+    commit: "647991e",
+    date: "2026-11-15",
+    title: "Draggable userscript queue button, silent VK enqueuing, architectural refactoring & production readiness",
+    points: [
+      "Userscript v1.2.1: draggable floating '+ Queue' button with per-site independent position memory, viewport edge clamping and auto-update metadata (@updateURL/@downloadURL)",
+      "Adaptive userscript panel: opens upward when the button is in the bottom half of the screen, and downward when dragged to the top half",
+      "VK enqueue rework: removed legacy synthetic play-to-capture click workaround — adding tracks from VK is now completely silent on the page and resolves headlessly via vk-resolver",
+      "Multilingual voice transcription: adaptive chunking with per-utterance language switching (smooth recognition for mixed Russian/English calls)",
+      "Database & migrations: all Alembic migrations made idempotent (IF NOT EXISTS / PRAGMA checks) and added Makefile targets (build-api, migrate, run-api)",
+      "Architectural refactoring: decomposed god-files (MusicService, RecorderService, Database) into focused modules (effects, playlists, sleep timer, persistence, sinks, repositories)",
+      "Automated SQLite backups: daily online backups to data/backups with 7-day retention policy and automatic cleanup",
+      "Queue export: download current queue as M3U playlist or plain text (GET /api/guilds/{guild_id}/player/queue/export?fmt=m3u|txt)",
+      "Recording safety guard: maximum recording duration limit (default 6h, RECORDING_MAX_HOURS) with automatic graceful stop",
+      "Production readiness: Docker Compose healthchecks for Lavalink, Rollup chunk splitting (vendor-react, vendor-mui), GitHub Actions CI workflow, and SSRF/header injection protections",
+    ],
+  },
   {
     version: "v3.06.00",
     commit: "f43902d",

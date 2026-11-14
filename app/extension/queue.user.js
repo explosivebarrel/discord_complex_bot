@@ -4,6 +4,8 @@
 // @version      @@VERSION@@
 // @description  Add tracks to the Discord Council Bot queue right from YouTube, Yandex Music, SoundCloud and VK pages.
 // @author       dcbot
+// @updateURL    @@SERVER@@/extension/queue.user.js
+// @downloadURL  @@SERVER@@/extension/queue.user.js
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @match        https://music.yandex.ru/*
@@ -40,7 +42,56 @@
     key: "dcbot_key",
     guild: "dcbot_guild",
     guildName: "dcbot_guild_name",
+    pos: "dcbot_pill_pos",
+    positions: "dcbot_pill_positions",
   };
+
+  function getSiteKey() {
+    const host = location.hostname.replace(/^www\./, "").toLowerCase();
+    if (/(^|\.)youtube\.com$/.test(host)) return "youtube";
+    if (/music\.yandex\./.test(host)) return "yandex";
+    if (/(^|\.)soundcloud\.com$/.test(host)) return "soundcloud";
+    if (/vk\.|vkontakte/.test(host)) return "vk";
+    return host;
+  }
+
+  function getStoredPillPos() {
+    const site = getSiteKey();
+    const map = GM_getValue(LS.positions, {}) || {};
+    if (map[site] && typeof map[site].x === "number" && typeof map[site].y === "number") {
+      return map[site];
+    }
+    const legacy = GM_getValue(LS.pos, null);
+    if (legacy && typeof legacy.x === "number" && typeof legacy.y === "number") {
+      return legacy;
+    }
+    return null;
+  }
+
+  function setStoredPillPos(pos) {
+    const site = getSiteKey();
+    const map = GM_getValue(LS.positions, {}) || {};
+    map[site] = pos;
+    GM_setValue(LS.positions, map);
+  }
+
+  function resetPillPos() {
+    const site = getSiteKey();
+    const map = GM_getValue(LS.positions, {}) || {};
+    delete map[site];
+    GM_setValue(LS.positions, map);
+    GM_deleteValue(LS.pos);
+    const wrap = document.getElementById("dcbot-wrap");
+    if (wrap) {
+      wrap.style.top = "auto";
+      wrap.style.left = "auto";
+      wrap.style.right = "18px";
+      wrap.style.bottom = "18px";
+      wrap.style.flexDirection = "column";
+      wrap.style.alignItems = "flex-end";
+    }
+    toast("Позиция для " + site + " сброшена");
+  }
 
   const getServer = () => GM_getValue(LS.server, SERVER) || SERVER;
   const getKey = () => GM_getValue(LS.key, "");
@@ -731,6 +782,13 @@
       const owner = Number(track[1]);
       const id = Number(track[2]);
       picked = vkCaptured.find((x) => x.owner_id === owner && x.id === id) || null;
+      if (!picked) {
+        return {
+          query: location.origin + location.pathname,
+          source: "vk",
+          title: document.title.replace(/\s*\|\s*ВКонтакте.*$/i, "").trim() || undefined,
+        };
+      }
     }
     if (!picked && vkCaptured.length) {
       // No permalink context (the player page): the track the page loaded
@@ -834,100 +892,28 @@
     }
   }
 
-  // A VK row without a captured stream: click the page's own row so VK's
-  // player fetches the signed URL (the hook catches it), then queue. The
-  // track starts playing on the page — that side effect is unavoidable
-  // without a VK token.
+  // For VK rows: if a stream URL was already captured passively (or from an earlier
+  // play), we pass it along. If not, we do NOT simulate clicks or force the page
+  // player to start playing — the server-side vk-resolver sidecar will resolve
+  // the stream URL headlessly in the background.
   async function playAndQueue(row) {
-    if (row.stream_url) {
-      return sendQueue({
-        query: row.query,
-        source: row.source,
-        title: row.title,
-        author: row.author,
-        length_ms: row.length_ms,
-        artwork: row.artwork,
-        stream_url: row.stream_url,
-      });
-    }
-    const el = findAudioRowEl(row.key);
-    if (!el) {
-      const m = "Строка трека не найдена на странице (обнови панель)";
-      log(m, "warn");
-      toast(m, true);
-      return false;
-    }
-    log("VK: запрашиваю ссылку проигрыванием трека " + row.title.slice(0, 50));
-    toast("Запрашиваю ссылку: трек заиграет на странице");
-    const startedAt = Date.now();
-    // VK's player may listen on the tappable, the row, or via pointer
-    // events — poke all of the above with a realistic event sequence.
-    const target = el.querySelector('[data-testid="audiorow-tappable"], [role="button"]') || el;
-    const r2 = target.getBoundingClientRect();
-    const opts = {
-      bubbles: true, cancelable: true,
-      clientX: Math.round(r2.left + r2.width / 2), clientY: Math.round(r2.top + r2.height / 2),
-    };
-    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-      try { target.dispatchEvent(new MouseEvent(type, opts)); } catch (e2) { /* older engines */ }
-    }
-    target.click(); // the click itself, last
-    for (let i = 0; i < 20; i++) {
-      await sleep(250);
-      // Prefer the exact track; otherwise ANY capture fetched after the
-      // click is the stream the player just requested (HLS manifests
-      // carry no ids — the row's DOM meta fills title/artist).
-      const pm = row.query.match(/audio(-?\d+)_(\d+)/);
-      const exact = pm
+    let streamUrl = row.stream_url;
+    if (!streamUrl) {
+      const pm = (row.query || "").match(/audio(-?\d+)_(\d+)/);
+      const cap = pm
         ? findCapture(Number(pm[1]), Number(pm[2]))
         : vkCaptured.find((x) => x.key === row.key);
-      // HE-AAC streams decode at half sample rate (the x2 chipmunk):
-      // prefer an mp3 capture of THIS track (the page fetches both
-      // variants while playing), then any fresh mp3, then the exact
-      // match, then any fresh capture.
-      const freshAll = [...vkCaptured].reverse().filter((x) => x.ms >= startedAt && x.url);
-      const mp3 = (x) => x && x.url && /\.mp3/i.test(x.url);
-      const freshSameTrack = freshAll.find((x) => x.key === row.key);
-      const fresh = freshAll.find((x) => mp3(x)) || freshAll[0];
-      const cap =
-        mp3(exact) ||
-        mp3(freshSameTrack) ||
-        freshAll.find((x) => mp3(x) && x.key === row.key) ||
-        (exact && exact.url ? exact : null) ||
-        fresh;
-      if (cap && cap.url) {
-        log("VK: ссылка получена за " + Math.round((Date.now() - startedAt) / 100) / 10 + " с");
-        return sendQueue({
-          query: row.query,
-          source: row.source,
-          title: row.title,
-          author: row.author,
-          length_ms: row.length_ms,
-          artwork: row.artwork,
-          stream_url: cap.url,
-        });
-      }
+      if (cap && cap.url) streamUrl = cap.url;
     }
-    // Diagnostics for the "no capture matched" case: the row's raw id
-    // attribute and every capture key, so the mismatch is visible.
-    log(
-      "VK: capture не совпал — row.attr=" + JSON.stringify(row.attr || "") +
-        " | capture keys: " + vkCaptured.slice(-10).map((x) => x.key.slice(0, 60)).join(", "),
-      "warn",
-    );
-    // The player ignored the synthetic click (untrusted events, paywall
-    // accounts, A/B UI). Queue by metadata instead: the server holds the
-    // track as a pending vk item and fetches the stream itself at play
-    // time — no link from the page needed.
-    log("VK: ставлю по метаданным (ссылку перехватить не удалось)");
-    toast("Ссылку получить не удалось — добавил по названию");
+    log("VK: добавление в очередь без запуска плеера на странице: " + (row.title || row.query));
     return sendQueue({
       query: row.query,
-      source: row.source,
+      source: row.source || "vk",
       title: row.title,
       author: row.author,
       length_ms: row.length_ms,
       artwork: row.artwork,
+      stream_url: streamUrl || undefined,
     });
   }
 
@@ -939,7 +925,7 @@
       const host = location.hostname.replace(/^www\./, "");
       toast(
         /vk\.|vkontakte/.test(host)
-          ? "VK не отдал ссылку. Открой в VK любой трек (нажми play в плеере) и нажми кнопку ещё раз."
+          ? "Открой трек или выбери нужный трек из панели '+ Queue'"
           : "На этой странице не найден трек или плейлист",
         true,
       );
@@ -959,9 +945,10 @@
   // --- UI -----------------------------------------------------------------
 
   const CSS = `
+    #dcbot-wrap, #dcbot-wrap *, #dcbot-inline, #dcbot-inline * {box-sizing:border-box}
     #dcbot-wrap{position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;flex-direction:column;
       align-items:flex-end;gap:10px;font:400 13px/1.4 Roboto,system-ui,sans-serif}
-    #dcbot-panel{display:none;width:380px;height:min(48vh,430px);background:#201a33;color:#e7e1f5;
+    #dcbot-panel{display:none;width:380px;max-width:calc(100vw - 24px);height:min(48vh,430px);background:#201a33;color:#e7e1f5;
       border:1px solid #453f63;border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.55);overflow:hidden;
       flex-direction:column}
     #dcbot-panel.open{display:flex}
@@ -986,9 +973,11 @@
     #dcbot-logbar .dcbot-tab{font-size:11px;padding:3px 8px}
     #dcbot-pill{display:flex;align-items:center;gap:6px;background:#1f1b2e;color:#e7e1f5;
       border:1px solid #453f63;border-radius:999px;padding:8px 14px;
-      font:500 13px/1 Roboto,system-ui,sans-serif;cursor:pointer;user-select:none;
-      box-shadow:0 6px 18px rgba(0,0,0,.45);opacity:.82;transition:opacity .15s}
+      font:500 13px/1 Roboto,system-ui,sans-serif;cursor:grab;user-select:none;
+      box-shadow:0 6px 18px rgba(0,0,0,.45);opacity:.82;transition:opacity .15s, box-shadow .15s;
+      touch-action:none}
     #dcbot-pill:hover{opacity:1}
+    #dcbot-pill.dragging{cursor:grabbing;opacity:1;box-shadow:0 10px 24px rgba(0,0,0,.65)}
     #dcbot-pill.busy{opacity:.6;pointer-events:none}
     #dcbot-inline{position:fixed;display:none;align-items:center;gap:8px;z-index:2147483646;
       background:rgba(24,19,40,.92);color:#e7e1f5;border:1px solid #55497f;border-radius:8px;
@@ -1205,8 +1194,116 @@
     const pill = document.createElement("div");
     pill.id = "dcbot-pill";
     pill.textContent = "＋ Queue";
-    pill.title = "Клик — закрепить/открепить панель (треки со страницы + лог)";
+    pill.title = "Перетащи для перемещения • Клик — закрепить/открепить панель";
+
+    const MARGIN = 12;
+    function applyPillPos(x, y, save = true) {
+      const pillW = pill.offsetWidth || 90;
+      const pillH = pill.offsetHeight || 32;
+      const maxX = Math.max(MARGIN, window.innerWidth - pillW - MARGIN);
+      const maxY = Math.max(MARGIN, window.innerHeight - pillH - MARGIN);
+      const clampedX = Math.min(Math.max(MARGIN, x), maxX);
+      const clampedY = Math.min(Math.max(MARGIN, y), maxY);
+
+      if (clampedY > window.innerHeight / 2) {
+        wrap.style.top = "auto";
+        wrap.style.bottom = (window.innerHeight - (clampedY + pillH)) + "px";
+        wrap.style.flexDirection = "column";
+      } else {
+        wrap.style.bottom = "auto";
+        wrap.style.top = clampedY + "px";
+        wrap.style.flexDirection = "column-reverse";
+      }
+
+      if (clampedX > window.innerWidth / 2) {
+        wrap.style.left = "auto";
+        wrap.style.right = (window.innerWidth - (clampedX + pillW)) + "px";
+        wrap.style.alignItems = "flex-end";
+      } else {
+        wrap.style.right = "auto";
+        wrap.style.left = clampedX + "px";
+        wrap.style.alignItems = "flex-start";
+      }
+
+      if (save) {
+        try {
+          setStoredPillPos({ x: clampedX, y: clampedY });
+        } catch (_) {}
+      }
+      return { x: clampedX, y: clampedY };
+    }
+
+    function restorePillPos() {
+      const pos = getStoredPillPos();
+      if (pos && typeof pos.x === "number" && typeof pos.y === "number") {
+        applyPillPos(pos.x, pos.y, false);
+      } else {
+        wrap.style.top = "auto";
+        wrap.style.left = "auto";
+        wrap.style.right = "18px";
+        wrap.style.bottom = "18px";
+        wrap.style.flexDirection = "column";
+        wrap.style.alignItems = "flex-end";
+      }
+    }
+
+    let isDragging = false;
+    let dragMoved = false;
+    let startX = 0;
+    let startY = 0;
+    let initialPillX = 0;
+    let initialPillY = 0;
+
+    pill.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      isDragging = true;
+      dragMoved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      const rect = pill.getBoundingClientRect();
+      initialPillX = rect.left;
+      initialPillY = rect.top;
+      try {
+        pill.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    });
+
+    pill.addEventListener("pointermove", (e) => {
+      if (!isDragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!dragMoved && Math.hypot(dx, dy) > 4) {
+        dragMoved = true;
+        pill.classList.add("dragging");
+        if (!pinned) panel.classList.remove("open");
+      }
+      if (dragMoved) {
+        applyPillPos(initialPillX + dx, initialPillY + dy, false);
+      }
+    });
+
+    const stopDrag = (e) => {
+      if (!isDragging) return;
+      isDragging = false;
+      try {
+        pill.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+      if (dragMoved) {
+        pill.classList.remove("dragging");
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        applyPillPos(initialPillX + dx, initialPillY + dy, true);
+      }
+    };
+
+    pill.addEventListener("pointerup", stopDrag);
+    pill.addEventListener("pointercancel", stopDrag);
+
     pill.addEventListener("click", () => {
+      if (dragMoved) {
+        dragMoved = false;
+        return;
+      }
       pinned = !pinned;
       pill.classList.toggle("pinned", pinned);
       if (pinned) {
@@ -1221,11 +1318,32 @@
     wrap.appendChild(panel);
     wrap.appendChild(pill);
     document.documentElement.appendChild(wrap);
+    restorePillPos();
+
+    window.addEventListener(
+      "resize",
+      () => {
+        const pos = getStoredPillPos();
+        if (pos && typeof pos.x === "number" && typeof pos.y === "number") {
+          applyPillPos(pos.x, pos.y, false);
+        }
+      },
+      { passive: true },
+    );
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && panel.classList.contains("open")) {
+        pinned = false;
+        pill.classList.remove("pinned");
+        panel.classList.remove("open");
+      }
+    });
 
     // Hover intent: opening on hover, closing shortly after leaving both
     // the pill and the panel.
     let hideTimer = 0;
     const open = () => {
+      if (isDragging || dragMoved) return;
       clearTimeout(hideTimer);
       renderPanel();
       panel.classList.add("open");
@@ -1316,6 +1434,19 @@
         );
         body.appendChild(row);
       }
+      const catPos = document.createElement("div");
+      catPos.className = "dcbot-cat";
+      catPos.textContent = "Положение кнопки";
+      body.appendChild(catPos);
+      const site = getSiteKey();
+      const posRow = rowEl(
+        "Сбросить положение кнопки (" + site + ")",
+        "сброс",
+        () => {
+          resetPillPos();
+        },
+      );
+      body.appendChild(posRow);
       const ver = typeof GM_info !== "undefined" && GM_info.script ? "v" + GM_info.script.version : "?";
       const verLine = document.createElement("div");
       verLine.className = "dcbot-empty";
@@ -1377,8 +1508,8 @@
       body.appendChild(cat);
       for (const t of page.tracks) {
         body.appendChild(
-          rowEl(t.title || t.query, t.source === "vk" && !t.stream_url ? "VK: play" : t.source ? t.source.toUpperCase() : undefined, () => {
-            log("клик по треку из панели: " + (t.title || t.query).slice(0, 60) + (t.stream_url ? "" : " (без ссылки — play-to-capture)"));
+          rowEl(t.title || t.query, t.source ? t.source.toUpperCase() : undefined, () => {
+            log("клик по треку из панели: " + (t.title || t.query).slice(0, 60));
             panel.classList.remove("open");
             if (t.source === "vk") {
               playAndQueue(t);
@@ -1448,7 +1579,17 @@
       log("переход: " + location.href);
     }
   }, 1500);
-  const observer = new MutationObserver(() => ensureUi());
+
+  let moTimer = 0;
+  const observer = new MutationObserver(() => {
+    if (document.getElementById("dcbot-wrap")) return;
+    if (!moTimer) {
+      moTimer = requestAnimationFrame(() => {
+        moTimer = 0;
+        ensureUi();
+      });
+    }
+  });
   observer.observe(document.documentElement, { childList: true, subtree: true });
   ensureUi();
 
@@ -1511,6 +1652,7 @@
 
   GM_registerMenuCommand("Discord Queue: настройки", configure);
   GM_registerMenuCommand("Discord Queue: проверить связь", checkConnection);
+  GM_registerMenuCommand("Discord Queue: сбросить позицию кнопки", resetPillPos);
   GM_registerMenuCommand("Discord Queue: скопировать лог (текст)", () => copyLog(false));
   GM_registerMenuCommand("Discord Queue: скопировать лог (JSON)", () => copyLog(true));
 })();

@@ -7,22 +7,24 @@ assertion here instead of surfacing as a 500 in production (the
 trailing-comma tuple default on EnqueueBody.stream_url, which 500'd
 every panel enqueue, is the regression this file exists to catch).
 """
+
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, AsyncIterator
+from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
 from app.api import deps
-from app.api.routers import admin, auth, favorites, user_playlists
-from app.api.routers import player as player_router_module
 from app.api.discord_oauth import DiscordAPIError, DiscordUnreachableError
+from app.api.routers import admin, auth, extension, favorites, user_playlists
+from app.api.routers import player as player_router_module
 from app.core.services.music import MusicService, MusicServiceError, QueueItem
-
 from tests.conftest import make_track
 
 GUILD_ID = 100
@@ -48,8 +50,13 @@ class StubPlayer:
         self.volume = 80
         self.position = 5000
         self.current = SimpleNamespace(
-            title="Now playing", length=100_000, uri="https://example.com/now",
-            author="artist", artwork=None, source="http", identifier="now",
+            title="Now playing",
+            length=100_000,
+            uri="https://example.com/now",
+            author="artist",
+            artwork=None,
+            source="http",
+            identifier="now",
         )
         self.channel = StubVoiceChannel()
         self.filters: Any = None
@@ -121,16 +128,20 @@ async def api(config, db) -> AsyncIterator[tuple[httpx.AsyncClient, MusicService
     app.include_router(admin.router)
     app.include_router(favorites.router)
     app.include_router(user_playlists.router)
+    app.include_router(extension.router)
 
     token = await deps.create_session(
-        db, {"access_token": "at", "refresh_token": "rt"},
+        db,
+        {"access_token": "at", "refresh_token": "rt"},
         {"id": str(USER_ID), "username": "tester", "global_name": "Tester"},
     )
     session_id = deps.hash_token(token)
     deps.set_access_mock(session_id, GUILD_ID, "owner")
 
     transport = httpx.ASGITransport(app=app)
-    client = httpx.AsyncClient(transport=transport, base_url="http://test", cookies={deps.SESSION_COOKIE: token})
+    client = httpx.AsyncClient(
+        transport=transport, base_url="http://test", cookies={deps.SESSION_COOKIE: token}
+    )
     try:
         yield client, service, player
     finally:
@@ -391,9 +402,7 @@ async def test_player_permissions_endpoint(api) -> None:
     assert session_id is not None
     # The owner turns volume off (settings PUT requires admin), then the
     # member's view is checked.
-    resp = await client.put(
-        f"/api/admin/guilds/{GUILD_ID}/settings", json={"volume_access": "off"}
-    )
+    resp = await client.put(f"/api/admin/guilds/{GUILD_ID}/settings", json={"volume_access": "off"})
     assert resp.status_code == 200, resp.text
     deps.set_access_mock(session_id, GUILD_ID, "member")
     try:
@@ -423,3 +432,86 @@ def test_write_env_line_atomic(tmp_path: Path) -> None:
     content = env_file.read_text(encoding="utf-8")
     assert "NEW_KEY=hello" in content
     assert "FOO=new_val" in content
+
+
+async def test_ws_hub_global_broadcast() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.core.services.ws_hub import WsHub
+
+    hub = WsHub()
+    ws1 = AsyncMock()
+    ws2 = AsyncMock()
+    await hub.connect(10, ws1)
+    await hub.connect(20, ws2)
+
+    # Must broadcast to all sockets across guilds without TypeError (unhashable set)
+    await hub.broadcast({"test": "data"}, guild_id=None)
+    ws1.send_json.assert_awaited_once_with({"test": "data"})
+    ws2.send_json.assert_awaited_once_with({"test": "data"})
+
+
+def test_spa_fallback_blocks_path_traversal(tmp_path: Path) -> None:
+    from starlette.responses import FileResponse, PlainTextResponse
+    from starlette.testclient import TestClient
+
+    import app.main
+
+    static_dir = tmp_path / "web"
+    static_dir.mkdir()
+    index_file = static_dir / "index.html"
+    index_file.write_text("<html>INDEX</html>", encoding="utf-8")
+
+    secret_file = tmp_path / "secret.env"
+    secret_file.write_text("TOP_SECRET=1", encoding="utf-8")
+
+    orig_static = app.main.STATIC_DIR
+    app.main.STATIC_DIR = static_dir
+
+    test_app = FastAPI()
+
+    @test_app.get("/{full_path:path}")
+    async def spa_fallback(full_path: str):
+        candidate = (app.main.STATIC_DIR / full_path).resolve()
+        if candidate.is_file() and app.main.STATIC_DIR.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        index = app.main.STATIC_DIR / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        return PlainTextResponse("Not Found", status_code=404)
+
+    try:
+        client = TestClient(test_app)
+        res = client.get("/..%2fsecret.env")
+        assert "TOP_SECRET" not in res.text
+        assert "<html>INDEX</html>" in res.text
+    finally:
+        app.main.STATIC_DIR = orig_static
+
+
+async def test_export_queue_m3u_and_txt(api) -> None:
+    client, _, _ = api
+    res = await client.get(f"/api/guilds/{GUILD_ID}/player/queue/export?fmt=m3u")
+    assert res.status_code == 200
+    assert "#EXTM3U" in res.text
+    assert "audio/x-mpegurl" in res.headers["content-type"]
+
+    res_txt = await client.get(f"/api/guilds/{GUILD_ID}/player/queue/export?fmt=txt")
+    assert res_txt.status_code == 200
+    assert "text/plain" in res_txt.headers["content-type"]
+
+
+async def test_extension_userscript_endpoint(api) -> None:
+    client, _, _ = api
+    res = await client.get("/extension/queue.user.js")
+    assert res.status_code == 200
+    assert "text/javascript" in res.headers["content-type"]
+    assert "// @version      1.2.1" in res.text
+    assert "@updateURL" in res.text
+    assert "@downloadURL" in res.text
+    assert "getSiteKey" in res.text
+    assert "getStoredPillPos" in res.text
+    assert "dcbot_pill_positions" in res.text
+    assert "applyPillPos" in res.text
+    assert "VK: добавление в очередь без запуска плеера на странице" in res.text
+

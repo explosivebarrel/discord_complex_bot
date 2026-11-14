@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from app.core.services.music import MusicService
 
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "extension" / "queue.user.js"
-EXTENSION_VERSION = "1.1.20"
+EXTENSION_VERSION = "1.2.1"
 
 router = APIRouter(tags=["extension"])
 
@@ -70,11 +70,13 @@ async def my_guilds_keyed(
     for guild in sorted(bot.guilds, key=lambda g: g.name.lower()):
         if guild.get_member(user.discord_id) is None:
             continue
-        items.append({
-            "id": str(guild.id),
-            "name": guild.name,
-            "icon": guild.icon.key if guild.icon else None,
-        })
+        items.append(
+            {
+                "id": str(guild.id),
+                "name": guild.name,
+                "icon": guild.icon.key if guild.icon else None,
+            }
+        )
     return items
 
 
@@ -111,7 +113,11 @@ async def extension_queue(
     # failure is client-side (the line is absent) or server-side (present).
     logger.info(
         "EXT queue: guild=%s source=%s q=%r stream=%s user=%s",
-        guild_id, body.source, body.query[:80], bool(body.stream_url), user.discord_id,
+        guild_id,
+        body.source,
+        body.query[:80],
+        bool(body.stream_url),
+        user.discord_id,
     )
     await _ensure_voice(guild_id, user, music, db, bot)
     if not body.encoded and music.looks_like_playlist(body.query, body.source):
