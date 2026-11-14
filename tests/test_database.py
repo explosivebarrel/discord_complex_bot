@@ -215,3 +215,28 @@ async def test_notifications_add_list_prune(db: Database) -> None:
     # Prune removes only old rows.
     await db.prune_notifications(utcnow() + timedelta(hours=1))
     assert await db.list_notifications() == []
+
+
+def test_sqlite_online_backup(tmp_path) -> None:
+    import sqlite3
+
+    from app.core.db.backup import perform_sqlite_backup
+
+    db_path = tmp_path / "test_bot.db"
+    backup_dir = tmp_path / "backups"
+
+    # Create dummy sqlite db
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE test (id INT, val TEXT)")
+    conn.execute("INSERT INTO test VALUES (1, 'hello')")
+    conn.commit()
+    conn.close()
+
+    res = perform_sqlite_backup(db_path, backup_dir, retention_days=7)
+    assert res is not None and res.is_file()
+
+    # Verify backup content
+    b_conn = sqlite3.connect(str(res))
+    rows = b_conn.execute("SELECT id, val FROM test").fetchall()
+    b_conn.close()
+    assert rows == [(1, "hello")]

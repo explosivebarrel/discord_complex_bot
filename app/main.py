@@ -31,7 +31,7 @@ from app.api.routers import (
     user_playlists,
 )
 from app.bot.client import ComplexBot
-from app.core.config import load_config, setup_logging, validate_config
+from app.core.config import Config, load_config, setup_logging, validate_config
 from app.core.db import Database
 from app.core.db.models import utcnow
 from app.core.services import availability
@@ -100,9 +100,11 @@ def create_app() -> FastAPI:
         )
         watchdog_task = asyncio.create_task(_lavalink_watchdog(app), name="lavalink-watchdog")
         wav_purge_task = asyncio.create_task(_wav_purge_loop(recorder), name="wav-purge")
+        backup_task = asyncio.create_task(_db_backup_loop(config), name="db-backup")
         try:
             yield
         finally:
+            backup_task.cancel()
             wav_purge_task.cancel()
             persist_task.cancel()
             cleanup_task.cancel()
@@ -126,6 +128,7 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=503, content={"detail": "Lavalink is offline right now. Try again in a moment."}
         )
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[config.base_url, "http://localhost:5173"],
@@ -173,11 +176,14 @@ def create_app() -> FastAPI:
 def _mount_spa(app: FastAPI) -> None:
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 
+    static_root = STATIC_DIR.resolve()
+
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str) -> FileResponse:
-        file = STATIC_DIR / full_path
-        if full_path and file.is_file():
-            return FileResponse(file)
+        candidate = (STATIC_DIR / full_path).resolve()
+        # Security: prevent path traversal out of the static folder
+        if full_path and candidate.is_file() and static_root in candidate.parents:
+            return FileResponse(candidate)
         return FileResponse(STATIC_DIR / "index.html")
 
 
@@ -210,6 +216,23 @@ async def _wav_purge_loop(recorder: RecorderService) -> None:
         except Exception:
             logger.exception("WAV retention purge error")
         await asyncio.sleep(3600 * 6)  # run every 6 hours
+
+
+async def _db_backup_loop(config: Config) -> None:
+    """Run an automated SQLite online backup once per 24 hours."""
+    from app.core.db.backup import perform_sqlite_backup
+
+    while True:
+        try:
+            db_url = config.database_url
+            if "sqlite" in db_url:
+                raw_path = db_url.split("///")[-1]
+                db_path = Path(raw_path)
+                backup_dir = db_path.parent / "backups"
+                await asyncio.to_thread(perform_sqlite_backup, db_path, backup_dir, 7)
+        except Exception:
+            logger.exception("Automated database backup error")
+        await asyncio.sleep(86400)
 
 
 async def _lavalink_watchdog(app: FastAPI) -> None:

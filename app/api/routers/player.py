@@ -9,18 +9,19 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, WebSocket
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app.api.deps import (
     SESSION_COOKIE,
     CurrentUser,
-    get_current_user,
+    ensure_player_access,
     get_bot,
     get_config,
+    get_current_user,
     get_db,
     get_music,
     get_oauth,
-    ensure_player_access,
     is_admin_tier,
     player_can,
     require_guild_member,
@@ -166,6 +167,50 @@ async def player_state(
     return state
 
 
+@router.get("/queue/export")
+async def export_queue(
+    guild_id: int,
+    fmt: str = "m3u",
+    user: CurrentUser = Depends(require_guild_member),
+    music: MusicService = Depends(get_music),
+) -> PlainTextResponse:
+    """Export current queue and now-playing track as an M3U playlist or text list."""
+    state = await music.get_state(guild_id)
+    items = []
+    if state.get("current"):
+        items.append(state["current"])
+    items.extend(state.get("queue") or [])
+
+    if fmt == "m3u":
+        lines = ["#EXTM3U"]
+        for it in items:
+            title = it.get("title") or "Unknown Title"
+            author = it.get("author") or "Unknown Artist"
+            dur = int((it.get("length") or 0) / 1000)
+            uri = it.get("uri") or ""
+            lines.append(f"#EXTINF:{dur},{author} - {title}")
+            lines.append(uri)
+        content = "\n".join(lines) + "\n"
+        filename = f"queue-{guild_id}.m3u"
+        media_type = "audio/x-mpegurl"
+    else:
+        lines = []
+        for i, it in enumerate(items, 1):
+            title = it.get("title") or "Unknown Title"
+            author = it.get("author") or "Unknown Artist"
+            uri = it.get("uri") or ""
+            lines.append(f"{i}. {author} - {title} ({uri})")
+        content = "\n".join(lines) + "\n"
+        filename = f"queue-{guild_id}.txt"
+        media_type = "text/plain; charset=utf-8"
+
+    return PlainTextResponse(
+        content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/channels")
 async def voice_channels(
     guild_id: int,
@@ -218,7 +263,6 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     are pushed by the background broadcaster only when something besides
     the playhead changes.
     """
-    import json as _json
 
     from app.api.deps import hash_token
     from app.core.db.models import WebSession
@@ -241,8 +285,11 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     if user_id is None:
         await websocket.close(code=4401)
         return
-    guild = bot.get_guild(guild_id)
-    if guild is not None and guild.get_member(user_id) is None and not is_superadmin:
+    guild = bot.get_guild(guild_id) if bot else None
+    if guild is None:
+        await websocket.close(code=4404)
+        return
+    if guild.get_member(user_id) is None and not is_superadmin:
         await websocket.close(code=4403)
         return
 
@@ -279,12 +326,14 @@ async def _run_search(
         # {query: uri, source: "local"} against MusicService.enqueue.
         rows = search_local_for_guild(config, guild_id, q, performer=performer)
         for row in rows:
-            row.update({
-                "title": row["name"],
-                "author": row.get("artist") or "local",
-                "uri": row["path"],
-                "source": "local",
-            })
+            row.update(
+                {
+                    "title": row["name"],
+                    "author": row.get("artist") or "local",
+                    "uri": row["path"],
+                    "source": "local",
+                }
+            )
         return rows
     if source == "all":
         # One broken source must not fail the whole search.
@@ -785,7 +834,9 @@ async def playlist_preview(
     except Exception as exc:
         # A dead Lavalink node (e.g. the bot cannot reach Discord) must read
         # as a temporary outage, not a 500.
-        raise HTTPException(status_code=503, detail="Lavalink is offline right now. Try again in a moment.") from exc
+        raise HTTPException(
+            status_code=503, detail="Lavalink is offline right now. Try again in a moment."
+        ) from exc
     await db.audit(
         "music.playlist_preview",
         guild_id=guild_id,

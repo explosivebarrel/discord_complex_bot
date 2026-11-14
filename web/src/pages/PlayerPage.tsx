@@ -49,6 +49,7 @@ import {
 import { usePlayerState, usePlayerPermissions, useVoiceChannels, useFavorites, useGuilds, useGuildUploads, useMyPlaylists } from "../queries";
 import { PlayerPageSkeleton } from "../components/Skeletons";
 import { useAuth } from "../useAuth";
+import { trackEvent } from "../analytics";
 import { AppShell } from "../components/AppShell";
 import { PlayerDock } from "../components/PlayerDock";
 import { MsIcon } from "../components/MsIcon";
@@ -313,11 +314,13 @@ export function PlayerPage() {
 
   // Skip that explains itself when vote-skip holds it back: the panel
   // mirrors what /skip and the Discord buttons report.
-  const voteAwareSkip = () =>
-    act(async () => {
+  const voteAwareSkip = () => {
+    trackEvent("player_skip");
+    return act(async () => {
       const r = await api.skipWithVote(gid);
       if (!r.skipped) throw Object.assign(new Error(`Skip vote: ${r.votes}/${r.needed}`), { silent: true });
     }, "Skipped");
+  };
 
   const act = (fn: () => Promise<unknown>, okMessage?: string) => {
     fn()
@@ -330,6 +333,7 @@ export function PlayerPage() {
 
   const doSearch = (q: string = query, src: string = source, asPerformer: boolean = performer) => {
     if (!q.trim()) return;
+    trackEvent("player_search", { source: src, performer: asPerformer });
     // A slow response must never overwrite a newer search's results.
     const seq = ++searchSeq.current;
     setSearching(true);
@@ -365,6 +369,7 @@ export function PlayerPage() {
 
   const enqueue = (key: string, body: Parameters<typeof api.enqueue>[1]) => {
     if (enqueueing !== null) return;
+    trackEvent("player_enqueue", { source: body.source });
     setEnqueueing(key);
     api
       .enqueue(gid, body)
@@ -499,6 +504,7 @@ export function PlayerPage() {
 
   const cycleRepeat = () => {
     const next = state?.repeat === "all" ? "one" : state?.repeat === "one" ? "off" : "all";
+    trackEvent("player_repeat", { mode: next });
     act(() => api.repeat(gid, next), `Repeat: ${next}`);
   };
 
@@ -528,14 +534,33 @@ export function PlayerPage() {
       state={state}
       volume={volume ?? 100}
       effect={state.effect ?? "none"}
-      onEffectChange={(name) => act(() => api.setEffect(gid, name))}
-      onSleep={(minutes) => act(() => api.setSleep(gid, minutes))}
+      onEffectChange={(name) => {
+        trackEvent("player_effect", { effect: name });
+        act(() => api.setEffect(gid, name));
+      }}
+      onSleep={(minutes) => {
+        trackEvent("player_sleep", { minutes: minutes ?? 0 });
+        act(() => api.setSleep(gid, minutes));
+      }}
       onVolumeChange={setVolume}
-      onVolumeCommit={(v) => act(() => api.volume(gid, v))}
-      onPauseToggle={() => act(() => api.simpleAction(gid, state.current?.paused ? "resume" : "pause"))}
-      onPrevious={() => act(() => api.simpleAction(gid, "previous"))}
+      onVolumeCommit={(v) => {
+        trackEvent("player_volume", { volume: v });
+        act(() => api.volume(gid, v));
+      }}
+      onPauseToggle={() => {
+        const action = state.current?.paused ? "resume" : "pause";
+        trackEvent(`player_${action}`);
+        act(() => api.simpleAction(gid, action));
+      }}
+      onPrevious={() => {
+        trackEvent("player_previous");
+        act(() => api.simpleAction(gid, "previous"));
+      }}
       onSkip={voteAwareSkip}
-      onStop={() => act(() => api.simpleAction(gid, "stop"))}
+      onStop={() => {
+        trackEvent("player_stop");
+        act(() => api.simpleAction(gid, "stop"));
+      }}
       onSeek={(p) => act(() => api.seek(gid, p))}
       onRepeatCycle={cycleRepeat}
       onOpenNowPlaying={state?.current ? () => setNowPlayingOpen(true) : undefined}

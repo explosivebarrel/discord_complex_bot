@@ -57,6 +57,10 @@ class Config:
     record_debug: bool = False
     # Number of days to keep heavy raw .wav files before purging them (keeps .opus intact)
     wav_retention_days: int = 7
+    recording_max_hours: int = 6
+    # Optional web analytics (e.g. Umami)
+    analytics_url: str = ""
+    analytics_website_id: str = ""
 
 
 def load_config() -> Config:
@@ -73,33 +77,38 @@ def load_config() -> Config:
             db_url = f"{scheme}:///{db_path.as_posix()}"
         db_path.parent.mkdir(parents=True, exist_ok=True)
     return Config(
-        discord_bot_token=os.getenv("DISCORD_BOT_TOKEN", ""),
-        discord_client_id=os.getenv("DISCORD_CLIENT_ID", ""),
-        discord_client_secret=os.getenv("DISCORD_CLIENT_SECRET", ""),
-        discord_redirect_uri=os.getenv("DISCORD_REDIRECT_URI", "http://localhost:8000/api/auth/callback"),
+        discord_bot_token=os.getenv("DISCORD_BOT_TOKEN", "").strip(),
+        discord_client_id=os.getenv("DISCORD_CLIENT_ID", "").strip(),
+        discord_client_secret=os.getenv("DISCORD_CLIENT_SECRET", "").strip(),
+        discord_redirect_uri=os.getenv(
+            "DISCORD_REDIRECT_URI", "http://localhost:8000/api/auth/callback"
+        ).strip(),
         superadmin_ids=_split_ids(os.getenv("SUPERADMIN_IDS", "")),
-        session_secret=os.getenv("SESSION_SECRET", "change-me"),
-        base_url=base_url_value,
-        database_url=db_url,
-        lavalink_host=os.getenv("LAVALINK_HOST", "localhost"),
-        lavalink_port=int(os.getenv("LAVALINK_PORT", "2333")),
-        lavalink_password=os.getenv("LAVALINK_PASSWORD", "change-me-too"),
-        lavalink_secure=os.getenv("LAVALINK_SECURE", "false").lower() == "true",
-        yandex_music_token=os.getenv("YANDEX_MUSIC_TOKEN", ""),
-        vk_music_token=os.getenv("VK_MUSIC_TOKEN", ""),
-        vk_resolver_url=os.getenv("VK_RESOLVER_URL", ""),
-        log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        music_library_dir=Path(os.getenv("MUSIC_LIBRARY_DIR", str(data_dir_value / "music"))),
-        recordings_dir=Path(os.getenv("RECORDINGS_DIR", str(data_dir_value / "voice"))),
-        max_upload_mb=int(os.getenv("MAX_UPLOAD_MB", "50")),
-        internal_base_url=os.getenv("INTERNAL_BASE_URL", base_url_value),
-        bot_name=os.getenv("BOT_NAME", "discord_complex_bot"),
-        transcribe_model=os.getenv("TRANSCRIBE_MODEL", "small"),
-        transcribe_language=os.getenv("TRANSCRIBE_LANGUAGE", ""),
-        transcribe_threads=int(os.getenv("TRANSCRIBE_THREADS", "2")),
-        recorder_bot_token=os.getenv("RECORDER_BOT_TOKEN", ""),
-        record_debug=os.getenv("RECORD_DEBUG", "").lower() in ("1", "true", "yes"),
-        wav_retention_days=int(os.getenv("WAV_RETENTION_DAYS", "7")),
+        session_secret=os.getenv("SESSION_SECRET", "change-me").strip(),
+        base_url=base_url_value.strip(),
+        database_url=db_url.strip(),
+        lavalink_host=os.getenv("LAVALINK_HOST", "localhost").strip(),
+        lavalink_port=int(os.getenv("LAVALINK_PORT", "2333").strip()),
+        lavalink_password=os.getenv("LAVALINK_PASSWORD", "change-me-too").strip(),
+        lavalink_secure=os.getenv("LAVALINK_SECURE", "false").strip().lower() == "true",
+        yandex_music_token=os.getenv("YANDEX_MUSIC_TOKEN", "").strip(),
+        vk_music_token=os.getenv("VK_MUSIC_TOKEN", "").strip(),
+        vk_resolver_url=os.getenv("VK_RESOLVER_URL", "").strip(),
+        log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
+        music_library_dir=Path(os.getenv("MUSIC_LIBRARY_DIR", str(data_dir_value / "music")).strip()),
+        recordings_dir=Path(os.getenv("RECORDINGS_DIR", str(data_dir_value / "voice")).strip()),
+        max_upload_mb=int(os.getenv("MAX_UPLOAD_MB", "50").strip()),
+        internal_base_url=os.getenv("INTERNAL_BASE_URL", base_url_value).strip(),
+        bot_name=os.getenv("BOT_NAME", "discord_complex_bot").strip(),
+        transcribe_model=os.getenv("TRANSCRIBE_MODEL", "small").strip(),
+        transcribe_language=os.getenv("TRANSCRIBE_LANGUAGE", "").strip(),
+        transcribe_threads=int(os.getenv("TRANSCRIBE_THREADS", "2").strip()),
+        recorder_bot_token=os.getenv("RECORDER_BOT_TOKEN", "").strip(),
+        record_debug=os.getenv("RECORD_DEBUG", "").strip().lower() in ("1", "true", "yes"),
+        wav_retention_days=int(os.getenv("WAV_RETENTION_DAYS", "7").strip()),
+        recording_max_hours=int(os.getenv("RECORDING_MAX_HOURS", "6").strip()),
+        analytics_url=os.getenv("ANALYTICS_URL", "").strip(),
+        analytics_website_id=os.getenv("ANALYTICS_WEBSITE_ID", "").strip(),
     )
 
 

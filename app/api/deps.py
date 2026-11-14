@@ -5,7 +5,6 @@ import hashlib
 import secrets
 from typing import TYPE_CHECKING, Any
 
-import discord
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import delete
 
@@ -49,7 +48,11 @@ def get_music(request: Request) -> MusicService:
 
 def get_recorder(request: Request):
     music = getattr(request.app.state, "music", None)
-    return getattr(music, "recorder", None) if music is not None else getattr(request.app.state, "recorder", None)
+    return (
+        getattr(music, "recorder", None)
+        if music is not None
+        else getattr(request.app.state, "recorder", None)
+    )
 
 
 def get_oauth(request: Request) -> DiscordOAuthClient:
@@ -204,6 +207,7 @@ async def is_guild_admin(db: Database, user: CurrentUser, guild_id: int) -> bool
 # The panel polls the player every few seconds. Without this cache each poll
 # would call the Discord API and burn the rate limit.
 _MEMBER_CACHE_TTL = 600.0
+_MEMBER_CACHE_MAX = 2000
 _member_cache: dict[tuple[int, int], tuple[float, bool, bool]] = {}
 
 
@@ -216,18 +220,18 @@ _member_cache: dict[tuple[int, int], tuple[float, bool, bool]] = {}
 # {guild_id: tier}. In memory on purpose: a restart resets every mock
 # to the real permissions.
 MOCK_TIERS = ("owner", "admin", "member", "guest")
-_access_mock: dict[int, dict[int, str]] = {}
+_access_mock: dict[str | int, dict[int, str]] = {}
 
 
-def get_access_mock(session_id: int, guild_id: int) -> str | None:
+def get_access_mock(session_id: str | int, guild_id: int) -> str | None:
     return _access_mock.get(session_id, {}).get(guild_id)
 
 
-def get_access_mock_all(session_id: int) -> dict[int, str]:
+def get_access_mock_all(session_id: str | int) -> dict[int, str]:
     return _access_mock.get(session_id, {})
 
 
-def set_access_mock(session_id: int, guild_id: int, tier: str | None) -> None:
+def set_access_mock(session_id: str | int, guild_id: int, tier: str | None) -> None:
     guilds = _access_mock.setdefault(session_id, {})
     if tier is None:
         guilds.pop(guild_id, None)
@@ -253,8 +257,18 @@ def _cached_access(user: CurrentUser, guild_id: int) -> tuple[bool, bool] | None
 def _store_access(user: CurrentUser, guild_id: int, is_member: bool, is_discord_admin: bool) -> None:
     import time
 
+    now = time.monotonic()
+    if len(_member_cache) > _MEMBER_CACHE_MAX:
+        expired = [k for k, (exp, _, _) in _member_cache.items() if exp < now]
+        for k in expired:
+            _member_cache.pop(k, None)
+        if len(_member_cache) > _MEMBER_CACHE_MAX:
+            drop_count = len(_member_cache) - _MEMBER_CACHE_MAX
+            for k in list(_member_cache.keys())[:drop_count]:
+                _member_cache.pop(k, None)
+
     _member_cache[(user.discord_id, guild_id)] = (
-        time.monotonic() + _MEMBER_CACHE_TTL,
+        now + _MEMBER_CACHE_TTL,
         is_member,
         is_discord_admin,
     )

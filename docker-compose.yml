@@ -23,6 +23,12 @@ services:
       # youtube-plugin verdict baked in (see lavalink/supervise.sh).
       - ./lavalink/application.yml:/opt/Lavalink/application.yml.template:ro
       - ./lavalink/supervise.sh:/opt/Lavalink/supervise.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: $${LAVALINK_PASSWORD}\" http://localhost:2333/version || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
     # No published port: the app reaches it over the compose network
     # (LAVALINK_HOST=lavalink). Debug access goes through
     # docker-compose.override.yml.
@@ -34,7 +40,8 @@ services:
     # See lavalink.dns — same flaky-DNS protection for the bot itself.
     dns: [1.1.1.1, 8.8.8.8]
     depends_on:
-      - lavalink
+      lavalink:
+        condition: service_healthy
     env_file: .env
     environment:
       # In docker-compose the bot uses the lavalink service name.
