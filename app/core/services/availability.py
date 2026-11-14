@@ -42,8 +42,14 @@ LAST_ERROR_WINDOW = timedelta(minutes=10)
 UP, DEGRADED, DOWN = 2, 1, 0
 
 SERVICES = (
-    "discord_api", "discord_gateway", "lavalink", "youtube",
-    "yandex", "vk", "radio", "archive",
+    "discord_api",
+    "discord_gateway",
+    "lavalink",
+    "youtube",
+    "yandex",
+    "vk",
+    "radio",
+    "archive",
 )
 
 YM_TOKEN_KEY = "yandex_music"
@@ -54,11 +60,11 @@ state: dict[str, Any] = {"ts": None, "statuses": {s: None for s in SERVICES}, "d
 _roll_next: datetime | None = None
 
 
-async def _http_probe(url: str) -> tuple[int, int]:
+async def _http_probe(url: str, headers: dict[str, str] | None = None) -> tuple[int, int]:
     """GET a URL: (http_code, latency_ms). Transport errors raise."""
     started = time.monotonic()
     async with httpx.AsyncClient(timeout=PROBE_TIMEOUT, follow_redirects=False) as client:
-        resp = await client.get(url)
+        resp = await client.get(url, headers=headers)
     return resp.status_code, int((time.monotonic() - started) * 1000)
 
 
@@ -88,11 +94,13 @@ async def _lavalink_status(config: Config) -> tuple[int, int | None]:
         return DOWN, None
     scheme = "https" if config.lavalink_secure else "http"
     try:
-        code, latency = await _http_probe(f"{scheme}://{config.lavalink_host}:{config.lavalink_port}/version")
+        code, latency = await _http_probe(
+            f"{scheme}://{config.lavalink_host}:{config.lavalink_port}/version",
+            headers={"Authorization": config.lavalink_password},
+        )
     except httpx.HTTPError:
         return DOWN, None
-    # The node answers but the password rejected us: the node is up.
-    if code == 401:
+    if code in (200, 401):
         return UP, latency
     return _from_latency(code, latency)
 
@@ -127,7 +135,9 @@ async def _youtube_status(config: Config, music: MusicService) -> tuple[int, int
     return UP, latency
 
 
-async def _token_gated_status(config: Config, db: Database, key: str, env_token: str, url: str) -> tuple[int, int | None]:
+async def _token_gated_status(
+    config: Config, db: Database, key: str, env_token: str, url: str
+) -> tuple[int, int | None]:
     """A source behind an optional token: NULL when not configured."""
     stored = await db.get_system_setting(key)
     if not ((stored and stored.get("access_token")) or env_token):
@@ -177,7 +187,9 @@ async def tick(config: Config, db: Database, bot: ComplexBot, music: MusicServic
         _gateway_status(bot),
         _lavalink_status(config),
         _youtube_status(config, music),
-        _token_gated_status(config, db, YM_TOKEN_KEY, config.yandex_music_token, "https://api.music.yandex.net"),
+        _token_gated_status(
+            config, db, YM_TOKEN_KEY, config.yandex_music_token, "https://api.music.yandex.net"
+        ),
         _token_gated_status(config, db, VK_TOKEN_KEY, config.vk_music_token, "https://api.vk.com"),
         _net_status("https://de1.api.radio-browser.info"),
         _net_status("https://archive.org"),

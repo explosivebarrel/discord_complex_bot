@@ -46,7 +46,11 @@ def _session_cookie_kwargs(config: Config) -> dict[str, Any]:
 @router.get("/meta")
 async def meta(config: Config = Depends(get_config)) -> dict[str, str]:
     """Public panel metadata. The display name is needed before login."""
-    return {"bot_name": config.bot_name}
+    return {
+        "bot_name": config.bot_name,
+        "analytics_url": config.analytics_url,
+        "analytics_website_id": config.analytics_website_id,
+    }
 
 
 @router.get("/login")
@@ -170,13 +174,21 @@ async def my_guilds(
         # "player" mirrors require_guild_member: any member may listen.
         if mock == "guest":
             access = {
-                "player": False, "manage": False, "stats": False,
-                "posts": False, "moderation": False, "recordings": False,
+                "player": False,
+                "manage": False,
+                "stats": False,
+                "posts": False,
+                "moderation": False,
+                "recordings": False,
             }
         elif user.is_superadmin and mock is None:
             access = {
-                "player": True, "manage": True, "stats": True,
-                "posts": True, "moderation": True, "recordings": True,
+                "player": True,
+                "manage": True,
+                "stats": True,
+                "posts": True,
+                "moderation": True,
+                "recordings": True,
             }
         else:
             access = {

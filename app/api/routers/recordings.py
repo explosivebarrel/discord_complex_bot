@@ -60,10 +60,12 @@ def _load_file_segments(config: Config, guild_id: int, recording_id: int) -> lis
 @router.get("")
 async def list_recordings(
     guild_id: int,
+    limit: int = 50,
+    offset: int = 0,
     user: CurrentUser = Depends(section),
     db: Database = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    return await db.list_voice_recordings(guild_id)
+    return await db.list_voice_recordings(guild_id, limit=limit, offset=offset)
 
 
 @router.post("/start")
@@ -223,13 +225,15 @@ async def recording_transcript(
         words: list[dict[str, Any]] = []
         for seg in segments:
             for w in seg.get("words", []):
-                words.append({
-                    "w": w["w"],
-                    "start": w["start"],
-                    "end": w["end"],
-                    "user_id": seg["user_id"],
-                    "username": seg.get("username", ""),
-                })
+                words.append(
+                    {
+                        "w": w["w"],
+                        "start": w["start"],
+                        "end": w["end"],
+                        "user_id": seg["user_id"],
+                        "username": seg.get("username", ""),
+                    }
+                )
         words.sort(key=lambda w: w["start"])
         return words
     return segments
@@ -277,7 +281,11 @@ async def recording_download(
         if segments is None:
             segments = await db.get_segments(recording_id)
         return PlainTextResponse(
-            json.dumps({"recording_id": recording_id, "guild_id": guild_id, "segments": segments}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {"recording_id": recording_id, "guild_id": guild_id, "segments": segments},
+                ensure_ascii=False,
+                indent=2,
+            ),
             media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="recording-{recording_id}.json"'},
         )
@@ -308,6 +316,8 @@ async def recording_audio_stream(
     db: Database = Depends(get_db),
     config: Config = Depends(get_config),
 ) -> FileResponse:
+    if user_id != "mixed" and not user_id.isdigit():
+        raise HTTPException(status_code=400, detail="Invalid user_id parameter")
     recording = await db.get_recording(recording_id, guild_id)
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")

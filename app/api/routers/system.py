@@ -75,7 +75,13 @@ def _write_env_line(env_path: Any, key: str, value: str) -> bool:
         with tempfile.NamedTemporaryFile("w", dir=dir_path, delete=False, encoding="utf-8") as tf:
             tf.write(text)
             temp_name = tf.name
-        os.replace(temp_name, p)
+        try:
+            os.replace(temp_name, p)
+        except OSError:
+            # Fallback for single-file Docker bind mounts ([Errno 16] Device or resource busy)
+            p.write_text(text, encoding="utf-8")
+            with contextlib.suppress(OSError):
+                os.remove(temp_name)
     except OSError:
         if temp_name and os.path.exists(temp_name):
             with contextlib.suppress(OSError):
@@ -242,7 +248,9 @@ async def availability_view(
     # (e.g. the month view starts at UTC midnight and today is a 31st slot).
     bucket_count = now_epoch // bucket_seconds - start_epoch // bucket_seconds + 1
     start = datetime.fromtimestamp(start_epoch, tz=timezone.utc).replace(tzinfo=None)
-    now = datetime.fromtimestamp(start_epoch + bucket_count * bucket_seconds, tz=timezone.utc).replace(tzinfo=None)
+    now = datetime.fromtimestamp(start_epoch + bucket_count * bucket_seconds, tz=timezone.utc).replace(
+        tzinfo=None
+    )
 
     def epoch(dt: datetime) -> int:
         return int(dt.replace(tzinfo=timezone.utc).timestamp())
@@ -306,7 +314,10 @@ async def availability_view(
                 if up + degraded > 0:
                     worked += 1
         overall.append(
-            [epoch(start) + index * bucket_seconds, round(worked * 100 / applicable, 1) if applicable else None]
+            [
+                epoch(start) + index * bucket_seconds,
+                round(worked * 100 / applicable, 1) if applicable else None,
+            ]
         )
 
     return {
@@ -445,9 +456,7 @@ async def auth_vkmusic(
     except vk_music.VkMusicError as exc:
         raise HTTPException(status_code=400, detail=f"The token VK issued does not work: {exc}") from exc
 
-    await db.set_system_setting(
-        VK_TOKEN_KEY, {"access_token": token, "user_agent": vk_music.VK_OFFICIAL_UA}
-    )
+    await db.set_system_setting(VK_TOKEN_KEY, {"access_token": token, "user_agent": vk_music.VK_OFFICIAL_UA})
     env_path = config.data_dir.parent / ".env"
     env_written = _write_env_line(env_path, "VK_MUSIC_TOKEN", token)
     await db.audit("admin.update_vkmusic", actor_id=user.discord_id, actor_kind="web")

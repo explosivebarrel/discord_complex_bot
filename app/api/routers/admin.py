@@ -115,9 +115,15 @@ async def update_settings(
     # super-admin) may rewrite them, otherwise any panel admin could grant
     # themselves more access. Everything else stays admin-editable.
     owner_field = any(
-        value is not None for value in (
-            body.stats_access, body.posts_access, body.moderation_access,
-            body.volume_access, body.effects_access, body.queue_clear_access, body.seek_access,
+        value is not None
+        for value in (
+            body.stats_access,
+            body.posts_access,
+            body.moderation_access,
+            body.volume_access,
+            body.effects_access,
+            body.queue_clear_access,
+            body.seek_access,
             body.recordings_access,
         )
     )

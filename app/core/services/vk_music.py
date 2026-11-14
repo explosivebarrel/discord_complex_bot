@@ -30,9 +30,11 @@ _vk_last_call = 0.0
 # audio scope that web OAuth tokens no longer get.
 KATE_CLIENT_ID = "2685278"
 VK_OAUTH_URL = (
-    "https://oauth.vk.com/authorize?client_id=" + KATE_CLIENT_ID
+    "https://oauth.vk.com/authorize?client_id="
+    + KATE_CLIENT_ID
     + "&display=mobile&response_type=token&scope=audio"
-    + "&redirect_uri=https://oauth.vk.com/blank.html&v=" + VK_API_VERSION
+    + "&redirect_uri=https://oauth.vk.com/blank.html&v="
+    + VK_API_VERSION
 )
 # Direct auth as the official Android client: a password-grant token that
 # looks exactly like the official app's (antifraud tolerates it far better
@@ -52,7 +54,8 @@ VK_HOSTS = ("vk.com", "vk.ru", "vkontakte.ru", "m.vk.com", "music.vk.com", "musi
 
 _TRACK_RE = re.compile(
     # Community tracks carry a negative owner: audio-2001636042_74636042.
-    r"(?:vk\.com|vk\.ru|vkontakte\.ru|music\.vk\.com|music\.vk\.ru)/audio(-?\d+)_(\d+)", re.IGNORECASE
+    r"(?:vk\.com|vk\.ru|vkontakte\.ru|music\.vk\.com|music\.vk\.ru)/audio(-?\d+)_(\d+)",
+    re.IGNORECASE,
 )
 _PLAYLIST_RE = re.compile(
     r"(?:vk\.com|vk\.ru|vkontakte\.ru|music\.vk\.com|music\.vk\.ru)/(?:playlist|album)/(-?\d+)_(\d+)",

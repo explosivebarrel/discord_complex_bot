@@ -327,7 +327,8 @@ async def startup() -> None:
         ),
     )
     if os.path.isfile(SESSION_FILE):
-        st = json.load(open(SESSION_FILE, encoding="utf-8"))
+        with open(SESSION_FILE, encoding="utf-8") as f:
+            st = json.load(f)
         await state.browser_ctx.add_cookies(st.get("cookies", []))
         state.logged_in = True
     # Warm the session; also validates the cookies early. Logged-in audio

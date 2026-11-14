@@ -186,7 +186,10 @@ async def ban_user(
         details={"user_id": str(body.user_id), "delete_days": body.delete_days, "reason": body.reason},
     )
     await _mod_log(
-        bot, db, guild, "User banned",
+        bot,
+        db,
+        guild,
+        "User banned",
         f"<@{body.user_id}> — {body.reason or 'no reason'}",
         discord.Color.red(),
     )

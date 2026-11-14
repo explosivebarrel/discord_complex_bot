@@ -82,9 +82,7 @@ async def composer_data(
 
     user_list = await collect_known_users(bot, db, guild_id)
 
-    emojis = [
-        {"name": emoji.name, "id": str(emoji.id), "animated": emoji.animated} for emoji in guild.emojis
-    ]
+    emojis = [{"name": emoji.name, "id": str(emoji.id), "animated": emoji.animated} for emoji in guild.emojis]
 
     return {"channels": channels, "roles": roles, "users": user_list, "emojis": emojis}
 

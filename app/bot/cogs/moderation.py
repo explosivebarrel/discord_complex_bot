@@ -72,8 +72,8 @@ class ModerationCog(commands.Cog):
             await member.kick(reason=self._reason_text(reason))
         except discord.Forbidden:
             await interaction.followup.send(
-            "❌ I cannot kick this member (role hierarchy or missing rights).", ephemeral=True
-        )
+                "❌ I cannot kick this member (role hierarchy or missing rights).", ephemeral=True
+            )
             return
         text = self._reason_text(reason)
         await interaction.followup.send(f"👢 Kicked **{member.display_name}** ({text}).", ephemeral=True)
@@ -172,8 +172,8 @@ class ModerationCog(commands.Cog):
             await member.timeout(until, reason=self._reason_text(reason))
         except discord.Forbidden:
             await interaction.followup.send(
-            "❌ I cannot timeout this member (role hierarchy or missing rights).", ephemeral=True
-        )
+                "❌ I cannot timeout this member (role hierarchy or missing rights).", ephemeral=True
+            )
             return
         text = self._reason_text(reason)
         await interaction.followup.send(

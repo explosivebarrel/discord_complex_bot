@@ -5,10 +5,15 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.api.deps import CurrentUser, get_current_user, get_db
+from app.api.deps import (
+    CurrentUser,
+    get_current_user,
+    get_db,
+    get_music,
+    require_guild_member,
+)
 from app.core.db import Database
 from app.core.services.music import MusicService, MusicServiceError
-from app.api.deps import get_music, get_oauth, get_bot, require_guild_member
 
 router = APIRouter(prefix="/api/playlists", tags=["playlists"])
 
@@ -26,10 +31,8 @@ class SaveQueueBody(BaseModel):
 async def _create_from_tracks(db: Database, user_id: int, name: str, tracks: list[dict[str, Any]]) -> int:
     playlist_id = await db.create_user_playlist(user_id, name)
     if playlist_id is None:
-        raise HTTPException(status_code=409, detail=f"A playlist named \"{name}\" already exists")
-    added, _skipped = await db.add_user_playlist_tracks(
-        user_id, playlist_id, tracks
-    )
+        raise HTTPException(status_code=409, detail=f'A playlist named "{name}" already exists')
+    added, _skipped = await db.add_user_playlist_tracks(user_id, playlist_id, tracks)
     return added
 
 
@@ -172,4 +175,3 @@ async def save_queue(
         raise HTTPException(status_code=400, detail="The queue is empty — nothing to save")
     added = await _create_from_tracks(db, user.discord_id, body.name, tracks)
     return {"saved": added, "total": len(tracks)}
-
