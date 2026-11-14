@@ -29,6 +29,7 @@ from tests.test_api_integration import GUILD_ID, USER_ID, StubBot, StubGuild, St
 
 # --- wav -> whisper array ---
 
+
 def _write_test_wav(path: Path, frames: int) -> None:
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(2)
@@ -54,6 +55,7 @@ async def test_wav_to_whisper_array_of_empty_file(tmp_path: Path) -> None:
 
 # --- transcript formatters ---
 
+
 def test_format_transcript_txt_orders_and_labels() -> None:
     segments = [
         {"user_id": 1, "username": "Alice", "offset_s": 65.0, "duration_s": 2.0, "text": "hi"},
@@ -78,6 +80,7 @@ def test_format_transcript_srt_blocks() -> None:
 
 # --- DAVE (E2EE) frame unwrap ---
 
+
 class _FakeDAVE:
     def __init__(self, *, ready=True, fail=False, active=True):
         import davey
@@ -97,10 +100,12 @@ class _FakeDAVE:
 def _fake_decoder(session, version, cached_id=None, ssrc_map=None):
     from types import SimpleNamespace as NS
 
-    sink = NS(voice_client=NS(
-        _connection=NS(dave_session=session, dave_protocol_version=version),
-        _get_id_from_ssrc=lambda s: (ssrc_map or {}).get(s),
-    ))
+    sink = NS(
+        voice_client=NS(
+            _connection=NS(dave_session=session, dave_protocol_version=version),
+            _get_id_from_ssrc=lambda s: (ssrc_map or {}).get(s),
+        )
+    )
     return NS(sink=sink, _cached_id=cached_id, ssrc=2967)
 
 
@@ -155,6 +160,7 @@ def test_dave_decrypt_noops_for_unmapped_ssrc() -> None:
 
 
 # --- SpeakerSink ---
+
 
 def _fake_voice_data(pcm: bytes) -> SimpleNamespace:
     return SimpleNamespace(pcm=pcm)
@@ -215,6 +221,7 @@ def test_speaker_sink_records_first_packet_offset(tmp_path: Path) -> None:
 
 # --- RecorderService guards ---
 
+
 def _service(db, config) -> RecorderService:
     bot = SimpleNamespace(get_guild=lambda gid: None, music=None)
     return RecorderService(bot, db, config)
@@ -259,7 +266,35 @@ def test_recorder_exclusive_depends_on_token(config) -> None:
     assert not RecorderService(None, None, dedicated).exclusive()
 
 
+async def test_recording_watch_auto_stops_on_max_duration(db, config, monkeypatch) -> None:
+    import time
+    from unittest.mock import AsyncMock
+
+    recorder = _service(db, config)
+    recorder.stop = AsyncMock()
+    recorder.notify = AsyncMock()
+
+    session = RecordingSession(
+        recording_id=1,
+        guild_id=GUILD_ID,
+        channel_id=123,
+        started_by=USER_ID,
+        vc=SimpleNamespace(is_connected=lambda: True, _reader=None, _connection=None),
+        started_at=time.monotonic() - (7 * 3600),
+    )
+
+    async def fast_sleep(_: float) -> None:
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+
+    await recorder._watch(session)
+    recorder.stop.assert_awaited_once_with(GUILD_ID)
+    recorder.notify.assert_awaited_once()
+
+
 # --- transcription queue ---
+
 
 async def test_transcription_queue_processes_fifo(db, config) -> None:
     """Concurrent stops must not run whisper concurrently: one worker, FIFO."""
@@ -302,9 +337,7 @@ async def test_transcribe_cleans_dave_dumps_and_marks_done(db, config) -> None:
     recorder._get_model = AsyncMock()
     recorder.notify = AsyncMock()
 
-    session = RecordingSession(
-        recording_id=rid, guild_id=GUILD_ID, channel_id=999, started_by=USER_ID
-    )
+    session = RecordingSession(recording_id=rid, guild_id=GUILD_ID, channel_id=999, started_by=USER_ID)
     await recorder._transcribe(session)
 
     saved = await db.get_recording(rid, GUILD_ID)
@@ -327,6 +360,7 @@ async def test_fail_stale_recordings_cleans_after_restart(db, config) -> None:
 
 # --- DB roundtrip ---
 
+
 async def test_recording_db_roundtrip(db, config) -> None:
     row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "tavern")
     rid = row["id"]
@@ -334,10 +368,13 @@ async def test_recording_db_roundtrip(db, config) -> None:
     await db.update_recording_status(rid, "transcribing")
     got = await db.get_recording(rid, GUILD_ID)
     assert got["status"] == "transcribing" and got["ended_at"] is not None
-    await db.add_recording_segments(rid, [
-        {"user_id": 1, "username": "Alice", "offset_s": 3.2, "duration_s": 1.0, "text": "hello"},
-        {"user_id": 2, "username": "Bob", "offset_s": 1.0, "duration_s": 0.5, "text": "ey"},
-    ])
+    await db.add_recording_segments(
+        rid,
+        [
+            {"user_id": 1, "username": "Alice", "offset_s": 3.2, "duration_s": 1.0, "text": "hello"},
+            {"user_id": 2, "username": "Bob", "offset_s": 1.0, "duration_s": 0.5, "text": "ey"},
+        ],
+    )
     segments = await db.get_segments(rid)
     # Ordered by offset, not insertion order.
     assert [s["username"] for s in segments] == ["Bob", "Alice"]
@@ -355,6 +392,7 @@ async def test_get_recording_is_scoped_to_guild(db, config) -> None:
 
 # --- API contract ---
 
+
 @pytest.fixture
 async def recordings_api(config, db) -> AsyncIterator[httpx.AsyncClient]:
     service = MusicService(None, db, config)
@@ -362,8 +400,13 @@ async def recordings_api(config, db) -> AsyncIterator[httpx.AsyncClient]:
     # bot_section_available inspects the bot's guild permissions.
     guild.me = SimpleNamespace(
         guild_permissions=SimpleNamespace(
-            connect=True, speak=True, view_channel=True, send_messages=True,
-            moderate_members=False, kick_members=False, ban_members=False,
+            connect=True,
+            speak=True,
+            view_channel=True,
+            send_messages=True,
+            moderate_members=False,
+            kick_members=False,
+            ban_members=False,
         )
     )
     bot = StubBot(guild)
@@ -379,14 +422,16 @@ async def recordings_api(config, db) -> AsyncIterator[httpx.AsyncClient]:
     app.include_router(auth.router)
 
     token = await deps.create_session(
-        db, {"access_token": "at", "refresh_token": "rt"},
+        db,
+        {"access_token": "at", "refresh_token": "rt"},
         {"id": str(USER_ID), "username": "tester", "global_name": "Tester"},
     )
     session_id = deps.hash_token(token)
     deps.set_access_mock(session_id, GUILD_ID, "owner")
     transport = httpx.ASGITransport(app=app)
-    client = httpx.AsyncClient(transport=transport, base_url="http://test",
-                               cookies={deps.SESSION_COOKIE: token})
+    client = httpx.AsyncClient(
+        transport=transport, base_url="http://test", cookies={deps.SESSION_COOKIE: token}
+    )
     try:
         yield client
     finally:
@@ -413,34 +458,50 @@ async def test_recordings_list_and_404_contract(recordings_api, db) -> None:
 async def test_transcript_words_format(recordings_api, db) -> None:
     """fmt=words flattens all speakers' words into one time-sorted timeline."""
     row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "tavern")
-    await db.add_recording_segments(row["id"], [
-        {"user_id": 1, "username": "Alice", "offset_s": 10.0, "duration_s": 2.0, "text": "hi there",
-         "words": [
-             {"w": "hi", "start": 10.0, "end": 10.4},
-             {"w": "there", "start": 10.5, "end": 11.0},
-         ]},
-        {"user_id": 2, "username": "Bob", "offset_s": 2.0, "duration_s": 1.0, "text": "yo",
-         "words": [{"w": "yo", "start": 2.0, "end": 2.3}]},
-    ])
-    words = (await recordings_api.get(
-        f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript?fmt=words"
-    )).json()
+    await db.add_recording_segments(
+        row["id"],
+        [
+            {
+                "user_id": 1,
+                "username": "Alice",
+                "offset_s": 10.0,
+                "duration_s": 2.0,
+                "text": "hi there",
+                "words": [
+                    {"w": "hi", "start": 10.0, "end": 10.4},
+                    {"w": "there", "start": 10.5, "end": 11.0},
+                ],
+            },
+            {
+                "user_id": 2,
+                "username": "Bob",
+                "offset_s": 2.0,
+                "duration_s": 1.0,
+                "text": "yo",
+                "words": [{"w": "yo", "start": 2.0, "end": 2.3}],
+            },
+        ],
+    )
+    words = (
+        await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript?fmt=words")
+    ).json()
     # Sorted by time across speakers, each word carries its speaker.
     assert [w["w"] for w in words] == ["yo", "hi", "there"]
     assert words[0]["username"] == "Bob" and words[1]["username"] == "Alice"
     assert words[1]["start"] == 10.0
     # Default format stays segments-with-nested-words.
-    segs = (await recordings_api.get(
-        f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript"
-    )).json()
+    segs = (await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript")).json()
     assert segs[0]["text"] == "yo" and len(segs[0]["words"]) == 1
 
 
 async def test_recording_download_formats(recordings_api, db) -> None:
     row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "tavern")
-    await db.add_recording_segments(row["id"], [
-        {"user_id": 1, "username": "Alice", "offset_s": 2.0, "duration_s": 1.0, "text": "hello"},
-    ])
+    await db.add_recording_segments(
+        row["id"],
+        [
+            {"user_id": 1, "username": "Alice", "offset_s": 2.0, "duration_s": 1.0, "text": "hello"},
+        ],
+    )
     txt = await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/download")
     assert txt.status_code == 200 and "Alice: hello" in txt.text
     srt = await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/download?fmt=srt")
@@ -469,14 +530,21 @@ async def test_transcript_and_download_prefer_filesystem_bundle(recordings_api, 
                 "offset_s": 5.0,
                 "duration_s": 1.5,
                 "text": "served from disk",
-                "words": [{"w": "served", "start": 5.0, "end": 5.5}, {"w": "from", "start": 5.5, "end": 5.8}, {"w": "disk", "start": 5.8, "end": 6.5}],
+                "words": [
+                    {"w": "served", "start": 5.0, "end": 5.5},
+                    {"w": "from", "start": 5.5, "end": 5.8},
+                    {"w": "disk", "start": 5.8, "end": 6.5},
+                ],
             }
         ],
     }
     import json
+
     (rec_dir / "transcript.json").write_text(json.dumps(json_payload), encoding="utf-8")
     (rec_dir / "transcript.txt").write_text("[00:00:05] DiskUser: served from disk\n", encoding="utf-8")
-    (rec_dir / "transcript.srt").write_text("1\n00:00:05,000 --> 00:00:06,500\nDiskUser: served from disk\n\n", encoding="utf-8")
+    (rec_dir / "transcript.srt").write_text(
+        "1\n00:00:05,000 --> 00:00:06,500\nDiskUser: served from disk\n\n", encoding="utf-8"
+    )
 
     # DB has no segments - everything comes from disk bundle
     segs = (await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript")).json()
@@ -484,7 +552,9 @@ async def test_transcript_and_download_prefer_filesystem_bundle(recordings_api, 
     assert segs[0]["text"] == "served from disk"
     assert segs[0]["username"] == "DiskUser"
 
-    words = (await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript?fmt=words")).json()
+    words = (
+        await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id']}/transcript?fmt=words")
+    ).json()
     assert [w["w"] for w in words] == ["served", "from", "disk"]
     assert words[0]["username"] == "DiskUser"
 
@@ -496,9 +566,10 @@ async def test_transcript_and_download_prefer_filesystem_bundle(recordings_api, 
 
 
 def test_speaker_sink_creates_chunks_on_speech_gaps(tmp_path: Path) -> None:
-    from app.core.services.recorder import SpeakerSink
     import json
     import time
+
+    from app.core.services.recorder import SpeakerSink
 
     sink = SpeakerSink(tmp_path, gap_threshold=0.1)
     u1 = _fake_user(1)
@@ -546,3 +617,11 @@ async def test_recording_api_full_crud_and_retranscribe(recordings_api, db, conf
     json_dl = await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{rid}/download?fmt=json")
     assert json_dl.status_code == 200
     assert json_dl.headers["content-type"] == "application/json"
+
+
+async def test_recording_audio_rejects_path_traversal(recordings_api, db, config) -> None:
+    row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "Test")
+    rid = row["id"]
+    res = await recordings_api.get(f"/api/guilds/{GUILD_ID}/recordings/{rid}/audio?user_id=../secret")
+    assert res.status_code == 400
+    assert res.json()["detail"] == "Invalid user_id parameter"

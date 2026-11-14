@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+import wave
+from pathlib import Path
+from typing import Any
+
+from app.core.services.recorder_utils import PCM_RATE
+
+logger = logging.getLogger(__name__)
+
+try:
+    import discord
+    from discord.ext import voice_recv
+except ImportError:  # pragma: no cover
+    discord = None  # type: ignore[assignment]
+    voice_recv = None  # type: ignore[assignment]
+
+try:
+    import davey
+except ImportError:  # pragma: no cover
+    davey = None  # type: ignore[assignment]
+
+_last_drop_log = 0.0
+
+
+def _dave_decrypt_frame(decoder: Any, packet: Any) -> None:
+    state = getattr(decoder.sink.voice_client, "_connection", None)
+    session = getattr(state, "dave_session", None)
+    if session is None or getattr(state, "dave_protocol_version", 0) == 0:
+        return
+    if not packet or not hasattr(packet, "decrypted_data"):
+        return
+    payload = bytes(packet.decrypted_data)
+    if payload == b"\xf8\xff\xfe":
+        return
+    if davey is not None and not (session.ready or session.status == davey.SessionStatus.active):
+        return
+    user_id = decoder._cached_id or decoder.sink.voice_client._get_id_from_ssrc(decoder.ssrc)
+    if user_id is None:
+        return
+    decoder._cached_id = user_id
+    if hasattr(session, "get_user_ids"):
+        user_ids = {str(uid) for uid in session.get_user_ids()}
+        if user_ids and str(user_id) not in user_ids:
+            return
+    sink = decoder.sink
+    dumping = getattr(sink, "_dump_dave", False)
+    if dumping:
+        sink._dump_write(decoder.ssrc, "pre", payload)
+    out = session.decrypt(int(user_id), davey.MediaType.audio if davey is not None else 0, payload)
+    if dumping:
+        sink._dump_write(decoder.ssrc, "post", bytes(out))
+    packet.decrypted_data = out
+
+
+def _process_packet_dave(decoder: Any, packet: Any) -> Any:
+    global _last_drop_log
+    try:
+        _dave_decrypt_frame(decoder, packet)
+    except Exception as exc:
+        err_msg = str(exc)
+        if "NoDecryptorForUser" in err_msg:
+            return _upstream_process_packet(decoder, packet)
+        if "UnencryptedWhenPassthroughDisabled" in err_msg:
+            if packet and hasattr(packet, "decrypted_data"):
+                packet.decrypted_data = b"\xf8\xff\xfe"
+            return _upstream_process_packet(decoder, packet)
+
+        if time.monotonic() - _last_drop_log > 5:
+            _last_drop_log = time.monotonic()
+            logger.warning("DAVE decrypt failed for ssrc %s: %s", decoder.ssrc, exc)
+        if packet and hasattr(packet, "decrypted_data"):
+            packet.decrypted_data = b"\xf8\xff\xfe"
+    return _upstream_process_packet(decoder, packet)
+
+
+if voice_recv is not None:
+    # Patch discord-ext-voice-recv UDP keepalive
+    if hasattr(voice_recv, "reader") and hasattr(voice_recv.reader, "UDPKeepAlive"):
+        voice_recv.reader.UDPKeepAlive.delay = 5
+
+    logging.getLogger("discord.ext.voice_recv.reader").setLevel(logging.WARNING)
+
+    _upstream_pop_data = voice_recv.opus.PacketDecoder.pop_data
+
+    def _pop_data_resilient(self: Any, *, timeout: float = 0) -> Any:
+        global _last_drop_log
+        for _ in range(64):
+            try:
+                return _upstream_pop_data(self, timeout=timeout)
+            except Exception as exc:
+                if time.monotonic() - _last_drop_log > 5:
+                    _last_drop_log = time.monotonic()
+                    logger.warning("Dropping corrupt voice packets (ssrc %s): %s", self.ssrc, exc)
+        return None
+
+    voice_recv.opus.PacketDecoder.pop_data = _pop_data_resilient
+    _upstream_process_packet = voice_recv.opus.PacketDecoder._process_packet
+
+    if davey is not None:
+        for _op in ("process_commit", "process_welcome", "process_proposals"):
+            _upstream_mls = getattr(davey.DaveSession, _op)
+
+            def _mls_logged(
+                self: Any, *args: Any, _op: str = _op, _up: Any = _upstream_mls, **kwargs: Any
+            ) -> Any:
+                try:
+                    return _up(self, *args, **kwargs)
+                except Exception as exc:
+                    logger.error("DAVE MLS %s failed: %r", _op, exc)
+                    raise
+
+            setattr(davey.DaveSession, _op, _mls_logged)
+
+        voice_recv.opus.PacketDecoder._process_packet = _process_packet_dave
+
+
+_BaseAudioSink = voice_recv.AudioSink if voice_recv is not None else object
+
+
+class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
+    """Writes per-speaker audio in speech activity chunks with exact timecodes."""
+
+    def __init__(
+        self,
+        session_dir: Path,
+        dump_dave: bool = False,
+        record_bots: bool = False,
+        gap_threshold: float = 1.8,
+    ) -> None:
+        if voice_recv is not None:
+            super().__init__()
+        self._dir = session_dir
+        self._chunks_dir = session_dir / "chunks"
+        self._chunks_dir.mkdir(parents=True, exist_ok=True)
+        self._dump_dave = dump_dave
+        self._record_bots = record_bots
+        self._gap_threshold = gap_threshold
+
+        self._t0 = time.monotonic()
+        self._frames = 0
+        self._users: dict[int, str] = {}
+        self._first_offset: dict[int, float] = {}
+
+        # Chunk tracking per user:
+        self._active_chunks: dict[int, wave.Wave_write | None] = {}
+        self._chunk_idx: dict[int, int] = {}
+        self._chunk_start: dict[int, float] = {}
+        self._last_time: dict[int, float] = {}
+        self._chunks_meta: list[dict[str, Any]] = []
+
+        # Master concatenated wave files per user (for backward compatibility)
+        self._files: dict[int, wave.Wave_write] = {}
+        self._dumps: dict[tuple[int, str], Any] = {}
+
+    def _dump_write(self, ssrc: int, kind: str, payload: bytes) -> None:
+        """Append one length-prefixed frame to a debug dump file."""
+        import struct
+
+        key = (ssrc, kind)
+        f = self._dumps.get(key)
+        if f is None:
+            f = open(self._dir / f"dave_{kind}_{ssrc}.bin", "wb")
+            self._dumps[key] = f
+        f.write(struct.pack(">H", len(payload)) + payload)
+
+    def wants_opus(self) -> bool:
+        return False
+
+    def write(self, user: Any, data: Any) -> None:
+        vc = getattr(self, "voice_client", None)
+        bot_id = getattr(getattr(vc, "user", None), "id", None)
+        if user is not None and bot_id is not None and user.id == bot_id:
+            return
+
+        if user is not None and getattr(user, "bot", False) and not self._record_bots:
+            return
+
+        uid: int
+        name: str
+        if user is not None:
+            uid = user.id
+            name = getattr(user, "display_name", None) or getattr(user, "name", str(user.id))
+        else:
+            ssrc = getattr(getattr(data, "packet", None), "ssrc", None)
+            if ssrc is not None and vc is not None:
+                resolved_id = vc._get_id_from_ssrc(ssrc)
+                if resolved_id:
+                    uid = resolved_id
+                    member = vc.guild.get_member(uid) if vc.guild else None
+                    name = member.display_name if member else f"user_{uid}"
+                else:
+                    uid = -int(ssrc)
+                    name = f"Speaker #{ssrc}"
+            else:
+                return
+
+        now = time.monotonic() - self._t0
+        if uid not in self._files:
+            self._users[uid] = name
+            self._first_offset[uid] = now
+            wf = wave.open(str(self._dir / f"{uid}.wav"), "wb")
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(PCM_RATE)
+            self._files[uid] = wf
+            self._chunk_idx[uid] = 0
+            self._active_chunks[uid] = None
+            self._last_time[uid] = now
+
+        last_t = self._last_time.get(uid, now)
+        active_chunk = self._active_chunks.get(uid)
+        if active_chunk is None or (now - last_t) > self._gap_threshold:
+            if active_chunk is not None:
+                try:
+                    active_chunk.close()
+                except Exception:
+                    pass
+                start_t = self._chunk_start.get(uid, last_t)
+                self._chunks_meta.append(
+                    {
+                        "user_id": uid,
+                        "username": name,
+                        "chunk_index": self._chunk_idx[uid],
+                        "offset_start": round(start_t, 3),
+                        "offset_end": round(last_t + 0.02, 3),
+                        "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
+                        "filename": f"chunks/{uid}_{self._chunk_idx[uid]}.wav",
+                    }
+                )
+                self._chunk_idx[uid] += 1
+
+            idx = self._chunk_idx[uid]
+            chunk_path = self._chunks_dir / f"{uid}_{idx}.wav"
+            cwf = wave.open(str(chunk_path), "wb")
+            cwf.setnchannels(2)
+            cwf.setsampwidth(2)
+            cwf.setframerate(PCM_RATE)
+            self._active_chunks[uid] = cwf
+            self._chunk_start[uid] = now
+
+        try:
+            if data.pcm:
+                self._active_chunks[uid].writeframes(data.pcm)
+                self._files[uid].writeframes(data.pcm)
+                self._frames += 1
+                self._last_time[uid] = now
+        except Exception:
+            logger.exception("Failed to write voice frames for user %s", uid)
+
+    def cleanup(self) -> None:
+        for uid, cwf in list(self._active_chunks.items()):
+            if cwf is not None:
+                try:
+                    cwf.close()
+                except Exception:
+                    pass
+                last_t = self._last_time.get(uid, self._chunk_start.get(uid, 0.0))
+                start_t = self._chunk_start.get(uid, last_t)
+                self._chunks_meta.append(
+                    {
+                        "user_id": uid,
+                        "username": self._users.get(uid, f"user {uid}"),
+                        "chunk_index": self._chunk_idx.get(uid, 0),
+                        "offset_start": round(start_t, 3),
+                        "offset_end": round(last_t + 0.02, 3),
+                        "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
+                        "filename": f"chunks/{uid}_{self._chunk_idx.get(uid, 0)}.wav",
+                    }
+                )
+        self._active_chunks.clear()
+
+        if self._chunks_meta:
+            try:
+                self._chunks_meta.sort(key=lambda c: (c["offset_start"], c["user_id"]))
+                (self._dir / "chunks.json").write_text(
+                    json.dumps(self._chunks_meta, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                logger.exception("Failed to write chunks.json")
+
+        for wf in self._files.values():
+            try:
+                wf.close()
+            except Exception:
+                pass
+        self._files.clear()
+        for f in self._dumps.values():
+            try:
+                f.close()
+            except Exception:
+                pass
+        self._dumps.clear()

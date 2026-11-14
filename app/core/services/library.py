@@ -74,7 +74,7 @@ def safe_library_path(config: Config, rel_path: str) -> Path | None:
 def sanitize_filename(name: str) -> str:
     """Flatten a client-supplied name to a safe single path component."""
     flat = name.replace("\\", "/").split("/")[-1].strip()
-    flat = re.sub(r'[^\w .\-\(\)\[\]]', "", flat, flags=re.UNICODE)
+    flat = re.sub(r"[^\w .\-\(\)\[\]]", "", flat, flags=re.UNICODE)
     flat = re.sub(r"\s+", " ", flat).strip(". ")
     if len(flat) > 80:
         # Keep the extension: the audio-type check runs on the result.

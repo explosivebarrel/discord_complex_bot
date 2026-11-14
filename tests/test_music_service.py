@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import time
 import asyncio
+import time
 from collections import deque
 from types import SimpleNamespace
 
 import pytest
-
 import wavelink
 
 from app.core.db import Database
@@ -150,10 +149,22 @@ async def test_pending_item_resolves_at_play(music: MusicService) -> None:
 async def test_broken_pending_skips_to_next(music: MusicService) -> None:
     player = FakePlayer()
     music.get_player = lambda _gid: player  # type: ignore[method-assign]
-    bad = QueueItem(track=None, requested_by_id=1, requested_by_name="u", source="yt",
-                    pending_url="https://x/1", title="broken")
-    good = QueueItem(track=None, requested_by_id=1, requested_by_name="u", source="yt",
-                     pending_url="https://x/2", title="good")
+    bad = QueueItem(
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="yt",
+        pending_url="https://x/1",
+        title="broken",
+    )
+    good = QueueItem(
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="yt",
+        pending_url="https://x/2",
+        title="good",
+    )
     music.queues[GUILD_ID] = deque([bad, good])
 
     async def fake_resolve(it: QueueItem):
@@ -370,9 +381,14 @@ async def test_marker_expansion_keeps_later_queue_tracks_in_place(music: MusicSe
     music.get_player = lambda _gid: player  # type: ignore[method-assign]
     session = _make_session(music, 150)
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="50 more tracks", more_from_playlist=(session.id, 100),
-        playlist_url=session.url, playlist_source="yt",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="50 more tracks",
+        more_from_playlist=(session.id, 100),
+        playlist_url=session.url,
+        playlist_source="yt",
     )
     fill_queue(music, ["last"])
     music.queues[GUILD_ID].append(marker)
@@ -398,9 +414,14 @@ async def test_expand_splices_page_above_marker_and_keeps_order(music: MusicServ
     music.get_player = lambda _gid: player  # type: ignore[method-assign]
     session = _make_session(music, 120)
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="20 more tracks", more_from_playlist=(session.id, 100),
-        playlist_url=session.url, playlist_source="yt",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="20 more tracks",
+        more_from_playlist=(session.id, 100),
+        playlist_url=session.url,
+        playlist_source="yt",
     )
     fill_queue(music, ["last"])
     music.queues[GUILD_ID].append(marker)
@@ -417,9 +438,14 @@ async def test_expand_splices_page_above_marker_and_keeps_order(music: MusicServ
 async def test_expand_keeps_the_marker_while_tracks_remain(music: MusicService) -> None:
     session = _make_session(music, 120)
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="120 more tracks", more_from_playlist=(session.id, 0),
-        playlist_url=session.url, playlist_source="yt",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="120 more tracks",
+        more_from_playlist=(session.id, 0),
+        playlist_url=session.url,
+        playlist_source="yt",
     )
     music.queues[GUILD_ID] = deque([marker])
 
@@ -437,15 +463,24 @@ async def test_expand_rebinds_expired_session(music: MusicService) -> None:
     session = _make_session(music, 120)
     session.created = time.monotonic() - 901.0
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="20 more tracks", more_from_playlist=(session.id, 100),
-        playlist_url="https://example.com/pl", playlist_source="yt",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="20 more tracks",
+        more_from_playlist=(session.id, 100),
+        playlist_url="https://example.com/pl",
+        playlist_source="yt",
     )
     music.queues[GUILD_ID] = deque([marker])
 
     fresh = PlaylistSession(
-        id=9, title="Test playlist", source="yt", url="https://example.com/pl",
-        entries=session.entries, created=time.monotonic(),
+        id=9,
+        title="Test playlist",
+        source="yt",
+        url="https://example.com/pl",
+        entries=session.entries,
+        created=time.monotonic(),
     )
 
     async def fake_open(query: str, source: str):
@@ -575,8 +610,12 @@ def _make_session(music: MusicService, count: int, source: str = "yt") -> Playli
         for i in range(count)
     ]
     session = PlaylistSession(
-        id=1, title="Test playlist", source=source, url="https://example.com/pl",
-        entries=entries, created=time.monotonic(),
+        id=1,
+        title="Test playlist",
+        source=source,
+        url="https://example.com/pl",
+        entries=entries,
+        created=time.monotonic(),
     )
     music.playlist_sessions[session.id] = session
     return session
@@ -634,8 +673,12 @@ async def test_expired_marker_drops_silently(music: MusicService) -> None:
     session = _make_session(music, 10)
     session.created = time.monotonic() - 901.0
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="10 more tracks", more_from_playlist=(session.id, 0),
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="10 more tracks",
+        more_from_playlist=(session.id, 0),
     )
     music.queues[GUILD_ID] = deque([marker])
 
@@ -646,8 +689,12 @@ async def test_expired_marker_drops_silently(music: MusicService) -> None:
 def test_shuffle_keeps_playlist_markers_at_the_end(music: MusicService) -> None:
     fill_queue(music, ["a", "b", "c"])
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="5 more tracks", more_from_playlist=(1, 0),
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="5 more tracks",
+        more_from_playlist=(1, 0),
     )
     music.queues[GUILD_ID].append(marker)
 
@@ -724,17 +771,26 @@ async def test_persist_clears_snapshot_of_idle_guild(music: MusicService) -> Non
 async def test_restore_rebinds_lazy_marker_to_fresh_session(music: MusicService, db: Database) -> None:
     stale = _make_session(music, 120)
     marker = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="playlist",
-        title="20 more tracks", more_from_playlist=(stale.id, 100),
-        playlist_url=stale.url, playlist_source="yt",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="playlist",
+        title="20 more tracks",
+        more_from_playlist=(stale.id, 100),
+        playlist_url=stale.url,
+        playlist_source="yt",
     )
     music.queues[GUILD_ID] = deque([marker])
     await music.persist_state()
 
     restored = MusicService(None, db, music.config)
     fresh = PlaylistSession(
-        id=9, title="Test playlist", source="yt", url=stale.url,
-        entries=stale.entries, created=time.monotonic(),
+        id=9,
+        title="Test playlist",
+        source="yt",
+        url=stale.url,
+        entries=stale.entries,
+        created=time.monotonic(),
     )
 
     async def fake_open(query: str, source: str):
@@ -751,6 +807,7 @@ async def test_restore_rebinds_lazy_marker_to_fresh_session(music: MusicService,
 
 
 # --- VK Music ---
+
 
 def _vk_token_stub(music: MusicService) -> None:
     async def token() -> tuple[str, str]:
@@ -786,9 +843,14 @@ async def test_vk_enqueue_plain_text_takes_first_search_hit(
     async def fake_search(_token: str, _query: str, _limit: int, **_kwargs: object):
         return [
             {
-                "title": "Song", "author": "Artist",
-                "uri": "https://vk.com/audio1_2", "length": 30_000,
-                "artwork": None, "source": "vk", "requested_by": "", "encoded": None,
+                "title": "Song",
+                "author": "Artist",
+                "uri": "https://vk.com/audio1_2",
+                "length": 30_000,
+                "artwork": None,
+                "source": "vk",
+                "requested_by": "",
+                "encoded": None,
             }
         ]
 
@@ -835,8 +897,13 @@ async def test_vk_resolve_item_loads_a_fresh_stream(
     music: MusicService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="vk",
-        pending_url="https://vk.com/audio1_2", title="Song", author="Artist",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="vk",
+        pending_url="https://vk.com/audio1_2",
+        title="Song",
+        author="Artist",
     )
     _vk_token_stub(music)
 
@@ -870,8 +937,13 @@ async def test_vk_resolve_hls_falls_back_to_search(
     """HLS-only streams (and any other VK API refusal) must not kill the
     track: the userscript's metadata-only queues fall back to a search."""
     item = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="vk",
-        pending_url="https://vk.com/audio1_2", title="Song", author="Artist",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="vk",
+        pending_url="https://vk.com/audio1_2",
+        title="Song",
+        author="Artist",
         artwork="art.png",
     )
     _vk_token_stub(music)
@@ -908,8 +980,13 @@ async def test_vk_resolve_without_token_falls_back_to_search(
     music: MusicService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="vk",
-        pending_url="https://vk.com/audio1_2", title="Song", author="Artist",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="vk",
+        pending_url="https://vk.com/audio1_2",
+        title="Song",
+        author="Artist",
     )
 
     async def no_token() -> tuple[str, str]:
@@ -937,14 +1014,17 @@ async def test_vk_resolve_without_token_falls_back_to_search(
     assert track._author == "Artist"  # noqa: SLF001
 
 
-async def test_vk_resolve_via_browser_sidecar(
-    music: MusicService, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_vk_resolve_via_browser_sidecar(music: MusicService, monkeypatch: pytest.MonkeyPatch) -> None:
     """No token + sidecar URL -> the browser's stream is loaded and the
     queue metadata is restored on top of the raw stream."""
     item = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="vk",
-        pending_url="https://vk.com/audio1_2", title="Song", author="Artist",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="vk",
+        pending_url="https://vk.com/audio1_2",
+        title="Song",
+        author="Artist",
         artwork="art.png",
     )
 
@@ -977,8 +1057,13 @@ async def test_vk_resolve_sidecar_failure_falls_back_to_search(
     music: MusicService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = QueueItem(
-        track=None, requested_by_id=1, requested_by_name="u", source="vk",
-        pending_url="https://vk.com/audio1_2", title="Song", author="Artist",
+        track=None,
+        requested_by_id=1,
+        requested_by_name="u",
+        source="vk",
+        pending_url="https://vk.com/audio1_2",
+        title="Song",
+        author="Artist",
     )
 
     async def no_token() -> tuple[str, str]:
@@ -1019,8 +1104,11 @@ async def test_vk_open_playlist_stores_deep_links(
     async def fake_playlist(_token: str, owner_id: int, playlist_id: int, **_kwargs: object):
         assert (owner_id, playlist_id) == (123, 45)
         entry = {
-            "title": "t", "author": "a", "url": "https://vk.com/audio1_1",
-            "duration": 1_000, "artwork": None,
+            "title": "t",
+            "author": "a",
+            "url": "https://vk.com/audio1_1",
+            "duration": 1_000,
+            "artwork": None,
         }
         return "My collection", [entry]
 
@@ -1070,8 +1158,12 @@ async def test_autoplay_yields_to_enqueue_during_resolve(
     player.playing = False
     # Meanwhile the user enqueues a real track: it sees an idle bot and plays.
     await music.enqueue(
-        GUILD_ID, "https://www.youtube.com/watch?v=x", 1, "u",
-        source="yt", meta={"title": "user track", "length_ms": 1000},
+        GUILD_ID,
+        "https://www.youtube.com/watch?v=x",
+        1,
+        "u",
+        source="yt",
+        meta={"title": "user track", "length_ms": 1000},
     )
     release.set()
     await pending
@@ -1102,12 +1194,24 @@ async def test_autoplay_playlist_shuffles_without_recent_repeats(
 
     playlist_id = await music.db.create_user_playlist(1, "autopl")
     await music.db.add_user_playlist_tracks(
-        1, playlist_id,
-        [{"title": f"song {n}", "author": "a", "uri": f"https://ex.com/{n}",
-          "source": "yt", "length_ms": 10, "artwork": None} for n in range(6)],
+        1,
+        playlist_id,
+        [
+            {
+                "title": f"song {n}",
+                "author": "a",
+                "uri": f"https://ex.com/{n}",
+                "source": "yt",
+                "length_ms": 10,
+                "artwork": None,
+            }
+            for n in range(6)
+        ],
     )
     await music.db.update_guild_settings(
-        GUILD_ID, autoplay_enabled=True, autoplay_playlist_id=playlist_id,
+        GUILD_ID,
+        autoplay_enabled=True,
+        autoplay_playlist_id=playlist_id,
     )
 
     fill_queue(music, ["a"])
@@ -1121,7 +1225,7 @@ async def test_autoplay_playlist_shuffles_without_recent_repeats(
     # picks there must be no repeat.
     titles = [t.replace("song ", "") for t in played]
     for i in range(len(titles) - 5):
-        assert len(set(titles[i:i + 5])) == 5
+        assert len(set(titles[i : i + 5])) == 5
 
 
 async def test_add_user_playlist_tracks_skips_duplicates(db: Database) -> None:
@@ -1133,7 +1237,9 @@ async def test_add_user_playlist_tracks_skips_duplicates(db: Database) -> None:
     added, skipped = await db.add_user_playlist_tracks(1, pid, body)
     assert (added, skipped) == (2, 0)
     added, skipped = await db.add_user_playlist_tracks(
-        1, pid, [{"title": "a copy", "uri": "https://ex.com/1"}],
+        1,
+        pid,
+        [{"title": "a copy", "uri": "https://ex.com/1"}],
     )
     assert (added, skipped) == (0, 1)
 
@@ -1165,6 +1271,7 @@ async def test_resync_players_rejoins_and_replays_after_node_reconnect(
     """After a Lavalink reconnect the app replays the interrupted track for
     every guild that still has a Discord voice state; guilds whose voice
     state is really gone drop their stale current item."""
+
     class FakeVoice:
         def __init__(self, channel_id: int | None) -> None:
             self.channel = None if channel_id is None else FakeChannel(channel_id)
@@ -1177,8 +1284,10 @@ async def test_resync_players_rejoins_and_replays_after_node_reconnect(
         async def connect(self, cls=None, self_deaf=False):
             player = FakePlayer()
             player.channel = self
+
             async def _set_volume(_v: int) -> None:
                 return None
+
             player.set_volume = _set_volume
             self.joined.append(True)
             alive.voice_client = player
@@ -1243,8 +1352,36 @@ async def test_ym_album_track_url_queues_the_single_track(
     # Raw REST payload: loadType "track" but a list of track dicts.
     async def fake_rest_load(_url: str):
         return [
-            {"encoded": "e1", "pluginInfo": {}, "info": {"identifier": "111", "title": "other song", "author": "a", "uri": "ym/111", "length": 1000, "isSeekable": True, "isStream": False, "position": 0, "sourceName": "yandexmusic"}},
-            {"encoded": "e2", "pluginInfo": {}, "info": {"identifier": "157603586", "title": "the right one", "author": "a", "uri": "ym/157603586", "length": 2000, "isSeekable": True, "isStream": False, "position": 0, "sourceName": "yandexmusic"}},
+            {
+                "encoded": "e1",
+                "pluginInfo": {},
+                "info": {
+                    "identifier": "111",
+                    "title": "other song",
+                    "author": "a",
+                    "uri": "ym/111",
+                    "length": 1000,
+                    "isSeekable": True,
+                    "isStream": False,
+                    "position": 0,
+                    "sourceName": "yandexmusic",
+                },
+            },
+            {
+                "encoded": "e2",
+                "pluginInfo": {},
+                "info": {
+                    "identifier": "157603586",
+                    "title": "the right one",
+                    "author": "a",
+                    "uri": "ym/157603586",
+                    "length": 2000,
+                    "isSeekable": True,
+                    "isStream": False,
+                    "position": 0,
+                    "sourceName": "yandexmusic",
+                },
+            },
         ]
 
     music._lavalink_rest_load = fake_rest_load  # type: ignore[method-assign]
@@ -1362,9 +1499,7 @@ async def test_userscript_stream_url_queues_direct_item(
     assert item.length == 30_000
 
 
-async def test_ym_enqueue_normalizes_ru_domain(
-    music: MusicService, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ym_enqueue_normalizes_ru_domain(music: MusicService, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Lavalink Yandex plugin only parses music.yandex.com URLs; a .ru
     link from the site or the userscript must be rewritten before load."""
     player = FakePlayer()
@@ -1377,9 +1512,16 @@ async def test_ym_enqueue_normalizes_ru_domain(
             {
                 "encoded": "abc",
                 "info": {
-                    "identifier": "123", "title": "Song", "author": "Artist",
-                    "length": 30_000, "position": 0, "uri": "https://music.yandex.com/track/123",
-                    "sourceName": "yandexmusic", "artworkUrl": None, "isSeekable": True, "isStream": False,
+                    "identifier": "123",
+                    "title": "Song",
+                    "author": "Artist",
+                    "length": 30_000,
+                    "position": 0,
+                    "uri": "https://music.yandex.com/track/123",
+                    "sourceName": "yandexmusic",
+                    "artworkUrl": None,
+                    "isSeekable": True,
+                    "isStream": False,
                 },
                 "pluginInfo": {},
             }
@@ -1401,12 +1543,21 @@ def test_lyrics_lrc_parse() -> None:
 
 
 async def test_enqueue_play_next_inserts_at_head(music: MusicService) -> None:
-    await music.enqueue(GUILD_ID, "https://www.youtube.com/watch?v=a", 1, "u",
-                        meta={"title": "Song A"}, source="yt")
-    await music.enqueue(GUILD_ID, "https://www.youtube.com/watch?v=b", 1, "u",
-                        meta={"title": "Song B"}, source="yt")
-    await music.enqueue(GUILD_ID, "https://www.youtube.com/watch?v=c", 1, "u",
-                        meta={"title": "Song C"}, source="yt", play_next=True)
+    await music.enqueue(
+        GUILD_ID, "https://www.youtube.com/watch?v=a", 1, "u", meta={"title": "Song A"}, source="yt"
+    )
+    await music.enqueue(
+        GUILD_ID, "https://www.youtube.com/watch?v=b", 1, "u", meta={"title": "Song B"}, source="yt"
+    )
+    await music.enqueue(
+        GUILD_ID,
+        "https://www.youtube.com/watch?v=c",
+        1,
+        "u",
+        meta={"title": "Song C"},
+        source="yt",
+        play_next=True,
+    )
     titles = [item.title for item in music._queue(GUILD_ID)]  # noqa: SLF001
     assert titles == ["Song C", "Song A", "Song B"]
 
@@ -1422,8 +1573,12 @@ async def test_play_next_drops_duplicate_while_resolving(music: MusicService) ->
     the SAME track. While the first play_next is still resolving (current
     has no track yet), a second call must not eat queue entries."""
     music.get_player = lambda _gid: SimpleNamespace(playing=False)  # type: ignore[method-assign]
-    music.queues[GUILD_ID] = deque([QueueItem(make_track("Next"), 1, "tester"), QueueItem(make_track("After"), 1, "tester")])
-    music.current_items[GUILD_ID] = QueueItem(track=None, requested_by_id=1, pending_url="x", title="Resolving")
+    music.queues[GUILD_ID] = deque(
+        [QueueItem(make_track("Next"), 1, "tester"), QueueItem(make_track("After"), 1, "tester")]
+    )
+    music.current_items[GUILD_ID] = QueueItem(
+        track=None, requested_by_id=1, pending_url="x", title="Resolving"
+    )
     result = await music.play_next(GUILD_ID, "finished")
     assert result is None
     assert [i.display_title for i in music.queues[GUILD_ID]] == ["Next", "After"]
@@ -1434,7 +1589,9 @@ async def test_play_next_repeat_one_also_guarded_while_resolving(music: MusicSer
     would be play(None); the guard must fire before the repeat branch."""
     music.get_player = lambda _gid: SimpleNamespace(playing=False)  # type: ignore[method-assign]
     music.set_repeat(GUILD_ID, "one")
-    music.current_items[GUILD_ID] = QueueItem(track=None, requested_by_id=1, pending_url="x", title="Resolving")
+    music.current_items[GUILD_ID] = QueueItem(
+        track=None, requested_by_id=1, pending_url="x", title="Resolving"
+    )
     result = await music.play_next(GUILD_ID, "finished")
     assert result is None
 
@@ -1442,6 +1599,7 @@ async def test_play_next_repeat_one_also_guarded_while_resolving(music: MusicSer
 async def test_play_next_dead_entry_recursion_clears_current(music: MusicService) -> None:
     """A failed resolve recurses into play_next; the dead item must be
     popped first or the in-flight guard stalls the whole queue."""
+
     async def dead_resolve(_item):  # type: ignore[no-untyped-def]
         raise MusicServiceError("dead link")
 
@@ -1469,7 +1627,10 @@ async def test_play_next_survives_crashing_resolve(music: MusicService) -> None:
 
     music._resolve_item = flaky_resolve  # type: ignore[method-assign]
     stub = SimpleNamespace(playing=False)
-    async def play(track): stub.playing = True
+
+    async def play(track):
+        stub.playing = True
+
     stub.play = play
     music.get_player = lambda _gid: stub  # type: ignore[method-assign]
     fill_queue(music, ["Dead1", "Dead2", "Alive"])
@@ -1491,7 +1652,9 @@ def test_lyrics_record_pick_prefers_synced_then_duration() -> None:
     # Synced beats plain; among synced the closest duration wins.
     assert _pick_record(records, 224)["syncedLyrics"] == "[00:02] y"
     assert _pick_record([], 224) is None
-    assert _pick_record([{"syncedLyrics": None, "plainLyrics": "a", "duration": 999}], 224)["plainLyrics"] == "a"
+    assert (
+        _pick_record([{"syncedLyrics": None, "plainLyrics": "a", "duration": 999}], 224)["plainLyrics"] == "a"
+    )
 
 
 async def test_lyrics_cache_ttl(db: Database) -> None:

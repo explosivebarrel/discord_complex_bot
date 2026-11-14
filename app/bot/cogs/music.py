@@ -127,7 +127,11 @@ class MusicCog(commands.Cog):
         queue = state.get("queue") or []
         total = sum((t.get("length") or 0) for t in queue)
         minutes, seconds = divmod(total // 1000, 60)
-        total_str = f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}" if minutes >= 60 else f"{minutes}:{seconds:02d}"
+        total_str = (
+            f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}"
+            if minutes >= 60
+            else f"{minutes}:{seconds:02d}"
+        )
         embed = discord.Embed(title=current["title"][:256], color=discord.Color.from_str("#D0BCFF"))
         if current.get("author"):
             embed.set_author(name=current["author"][:256])
@@ -138,10 +142,20 @@ class MusicCog(commands.Cog):
             value=(queue[0]["title"][:200] if queue else "*Queue is empty — add tracks from the panel*"),
             inline=False,
         )
-        src = {"yt": "YouTube", "sc": "SoundCloud", "vk": "VK", "ym": "Yandex Music",
-               "local": "Local library", "direct": "VK (userscript)", "radio": "Radio", "archive": "Archive.org"}
+        src = {
+            "yt": "YouTube",
+            "sc": "SoundCloud",
+            "vk": "VK",
+            "ym": "Yandex Music",
+            "local": "Local library",
+            "direct": "VK (userscript)",
+            "radio": "Radio",
+            "archive": "Archive.org",
+        }
         embed.add_field(name="Queue", value=f"{len(queue)} track(s) · {total_str}", inline=True)
-        embed.add_field(name="Source", value=src.get(current.get("source"), "Unknown") or "Unknown", inline=True)
+        embed.add_field(
+            name="Source", value=src.get(current.get("source"), "Unknown") or "Unknown", inline=True
+        )
         pos, length = current["position"] // 1000, current["length"] // 1000
         embed.set_footer(text=f"{pos // 60}:{pos % 60:02d} / {length // 60}:{length % 60:02d}")
         paused = bool(current.get("paused"))
@@ -149,9 +163,7 @@ class MusicCog(commands.Cog):
         # The message becomes the live now-playing card: following tracks
         # edit it instead of leaving a stale snapshot.
         msg = await interaction.original_response()
-        await self.bot.music.adopt_np_message(
-            interaction.guild_id or 0, msg.id, interaction.channel_id or 0
-        )
+        await self.bot.music.adopt_np_message(interaction.guild_id or 0, msg.id, interaction.channel_id or 0)
 
     @app_commands.command(name="sleep", description="Fade the music out and pause after N minutes")
     @app_commands.describe(minutes="Minutes until the fade-out; omit to cancel the timer")
@@ -164,7 +176,9 @@ class MusicCog(commands.Cog):
         is_admin = interaction.user.guild_permissions.manage_guild
         is_super = interaction.user.id in self.bot.music.config.superadmin_ids
         if not (is_admin or is_super):
-            await interaction.response.send_message("❌ Only server admins can set the sleep timer.", ephemeral=True)
+            await interaction.response.send_message(
+                "❌ Only server admins can set the sleep timer.", ephemeral=True
+            )
             return
         deadline = self.bot.music.set_sleep(interaction.guild_id or 0, minutes * 60 if minutes else None)
         if deadline is None:
@@ -242,10 +256,18 @@ class MusicCog(commands.Cog):
             is_stream = bool(getattr(track, "is_stream", False)) or length >= 9_223_372_036_854_775_807
             started = self.bot.music.play_started_at.get(guild_id)
             played_ms = int((time.monotonic() - started) * 1000) if started else 0
-            if payload.reason == "finished" and not is_stream and length > 30_000 and 0 < played_ms < length - 10_000:
+            if (
+                payload.reason == "finished"
+                and not is_stream
+                and length > 30_000
+                and 0 < played_ms < length - 10_000
+            ):
                 logger.info(
                     "Track ended early for guild %s: %r after %s/%sms",
-                    guild_id, track.title[:48], played_ms, length,
+                    guild_id,
+                    track.title[:48],
+                    played_ms,
+                    length,
                 )
                 self.bot.music.record_error(
                     "Track ended early",

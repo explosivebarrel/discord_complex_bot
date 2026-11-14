@@ -6,6 +6,7 @@ it in setup_hook after every restart. Callbacks reach MusicService through
 interaction.client (the ComplexBot instance) — no imports from the service
 layer, so nothing circular.
 """
+
 from __future__ import annotations
 
 import logging

@@ -36,7 +36,10 @@ class WsHub:
         return bool(self._conns.get(guild_id))
 
     async def broadcast(self, payload: dict[str, Any], guild_id: int | None = None) -> None:
-        targets = set(self._conns.values()).union() if guild_id is None else set(self._conns.get(guild_id) or ())
+        if guild_id is None:
+            targets = {ws for sockets in self._conns.values() for ws in sockets}
+        else:
+            targets = set(self._conns.get(guild_id) or ())
         if not targets:
             return
         dead: list[WebSocket] = []

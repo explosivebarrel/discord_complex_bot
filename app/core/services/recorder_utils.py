@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import wave
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+PCM_RATE = 48000
+WHISPER_RATE = 16000
+
+
+class RecordingError(Exception):
+    """User-facing recording failure."""
+
+
+def audio_to_whisper_array(path: Path) -> np.ndarray:
+    """Load audio file (WAV or Opus) as mono 16kHz float32 for Whisper."""
+    if path.suffix.lower() == ".wav":
+        return wav_to_whisper_array(path)
+    # If WAV has been purged, decode directly from .opus via ffmpeg
+    if not shutil.which("ffmpeg"):
+        raise RecordingError("ffmpeg is required to decode opus audio")
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-threads",
+        "1",
+        "-i",
+        str(path),
+        "-f",
+        "f32le",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if res.returncode != 0 or not res.stdout:
+        return np.zeros(0, dtype=np.float32)
+    audio = np.frombuffer(res.stdout, dtype=np.float32).copy()
+    audio = audio - float(np.mean(audio))
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-4:
+        audio = (audio / peak * 0.90).astype(np.float32)
+    return audio
+
+
+def wav_to_whisper_array(path: Path) -> np.ndarray:
+    """Load a per-speaker wav (48kHz stereo s16le) as mono 16kHz float32."""
+    with wave.open(str(path), "rb") as wf:
+        raw = wf.readframes(wf.getnframes())
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    # Stereo -> mono, then linear resampling 48k -> 16k (exactly 1/3).
+    samples = samples.reshape(-1, 2).mean(axis=1)
+    target_len = int(len(samples) * WHISPER_RATE / PCM_RATE)
+    if target_len == 0:
+        return np.zeros(0, dtype=np.float32)
+    x_new = np.linspace(0, len(samples) - 1, target_len)
+    audio = np.interp(x_new, np.arange(len(samples)), samples).astype(np.float32)
+    # Remove DC offset (eliminates low-frequency electrical/mic rumble)
+    audio = audio - float(np.mean(audio))
+    # Peak normalization: boost quiet microphones into Whisper's ideal dynamic range
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-4:
+        audio = (audio / peak * 0.90).astype(np.float32)
+    return audio
+
+
+def format_transcript_txt(segments: list[dict[str, Any]], usernames: dict[int, str]) -> str:
+    lines = []
+    for seg in segments:
+        name = seg.get("username") or usernames.get(seg["user_id"], f"user {seg['user_id']}")
+        ts = int(seg["offset_s"])
+        lines.append(f"[{ts // 3600:02d}:{ts // 60 % 60:02d}:{ts % 60:02d}] {name}: {seg['text']}")
+    return "\n".join(lines)
+
+
+def format_transcript_srt(segments: list[dict[str, Any]], usernames: dict[int, str]) -> str:
+    def _stamp(seconds: float) -> str:
+        ms = int(round(seconds * 1000))
+        h, ms = divmod(ms, 3600000)
+        m, ms = divmod(ms, 60000)
+        s, ms = divmod(ms, 1000)
+        return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+    blocks = []
+    for i, seg in enumerate(segments, 1):
+        name = seg.get("username") or usernames.get(seg["user_id"], f"user {seg['user_id']}")
+        start = _stamp(seg["offset_s"])
+        end = _stamp(seg["offset_s"] + max(seg.get("duration_s", 0.0), 1.0))
+        blocks.append(f"{i}\n{start} --> {end}\n{name}: {seg['text']}")
+    return "\n\n".join(blocks) + "\n"
+
+
+def detect_speech_language(audio: np.ndarray, model: Any, default: str = "ru") -> str:
+    """VAD-guided speech language detection.
+
+    Samples solid speech blocks across the audio timeline (avoiding silence/noise)
+    and uses Whisper to detect the spoken language with high confidence.
+    """
+    if len(audio) < WHISPER_RATE:
+        return default
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        ts = get_speech_timestamps(audio, VadOptions(min_speech_duration_ms=500, min_silence_duration_ms=400))
+        if not ts:
+            return default
+        solid = [b for b in ts if (b["end"] - b["start"]) >= WHISPER_RATE * 1.5]
+        if not solid:
+            solid = ts
+
+        # Take up to 3 distributed samples across the timeline
+        n_samples = min(3, len(solid))
+        step = len(solid) // n_samples
+        sampled_blocks = [solid[i * step] for i in range(n_samples)]
+
+        composite_parts = []
+        for b in sampled_blocks:
+            c = audio[b["start"] : b["end"]]
+            composite_parts.append(c[: min(len(c), int(3.5 * WHISPER_RATE))])
+
+        sample = np.concatenate(composite_parts)
+        lang, prob, _ = model.detect_language(sample)
+        logger.info("VAD speech language profiling: detected '%s' (confidence %.2f)", lang, prob)
+        if prob >= 0.40:
+            return lang
+    except Exception:
+        logger.exception("VAD speech language detection failed; falling back to %r", default)
+    return default
+
+
+def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[str, str]:
+    """Compresses speaker WAV files to Opus and creates a mixed call track.
+
+    Uses ffmpeg when available. Returns a mapping of created opus files.
+    """
+    if not shutil.which("ffmpeg"):
+        return {}
+    results: dict[str, str] = {}
+    try:
+        wavs = sorted(p for p in session_dir.glob("*.wav") if p.is_file() and p.stat().st_size > 44)
+        if not wavs:
+            return {}
+
+        for w in wavs:
+            out_opus = w.with_suffix(".opus")
+            cmd = ["ffmpeg", "-y", "-i", str(w), "-c:a", "libopus", "-b:a", "64k", str(out_opus)]
+            try:
+                res = subprocess.run(
+                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout
+                )
+                if res.returncode == 0 and out_opus.is_file():
+                    results[w.stem] = out_opus.name
+            except subprocess.TimeoutExpired:
+                logger.error("FFmpeg compression timed out after %ss for %s", timeout, w.name)
+                out_opus.unlink(missing_ok=True)
+
+        out_mix = session_dir / "mixed.opus"
+        inputs: list[str] = []
+        for w in wavs:
+            inputs.extend(["-i", str(w)])
+
+        if len(wavs) == 1:
+            cmd = ["ffmpeg", "-y", "-i", str(wavs[0]), "-c:a", "libopus", "-b:a", "96k", str(out_mix)]
+        else:
+            filter_complex = f"amix=inputs={len(wavs)}:duration=longest:dropout_transition=2"
+            cmd = [
+                "ffmpeg",
+                "-y",
+                *inputs,
+                "-filter_complex",
+                filter_complex,
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "96k",
+                str(out_mix),
+            ]
+
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+            if res.returncode == 0 and out_mix.is_file():
+                results["mixed"] = out_mix.name
+                logger.info(
+                    "Compressed call audio into %s (%d KB)", out_mix.name, out_mix.stat().st_size // 1024
+                )
+        except subprocess.TimeoutExpired:
+            logger.error("FFmpeg mixing timed out after %ss for %s", timeout, session_dir)
+            out_mix.unlink(missing_ok=True)
+    except Exception:
+        logger.exception("Failed to compress recording audio in %s", session_dir)
+    return results

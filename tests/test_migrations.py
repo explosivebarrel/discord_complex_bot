@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from alembic.config import Config as AlembicConfig
-from alembic import command
+
 import sqlalchemy as sa
+from alembic.config import Config as AlembicConfig
+
+from alembic import command
 from app.core.db.models import Base
 
 

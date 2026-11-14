@@ -8,7 +8,7 @@ import random
 import re
 import time
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -19,6 +19,20 @@ import wavelink
 from app.core.db import Database
 from app.core.services import vk_music
 from app.core.services.library import display_name, library_stream_url
+from app.core.services.music_effects import MusicEffectsMixin
+from app.core.services.music_persistence import MusicPersistenceMixin
+from app.core.services.music_playlist import MusicPlaylistMixin
+from app.core.services.music_sleep import MusicSleepMixin
+from app.core.services.music_types import (
+    PLAYED_LIMIT,
+    PLAYLIST_LIMIT,
+    TRACK_CACHE_MAX,
+    VOLUME_MAX,
+    VOLUME_MIN,
+    MusicServiceError,
+    PlaylistSession,
+    QueueItem,
+)
 from app.core.services.vk_music import VkMusicError
 
 if TYPE_CHECKING:
@@ -26,107 +40,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-VOLUME_MIN, VOLUME_MAX = 0, 1000
-PLAYLIST_LIMIT = 100
-PLAYED_LIMIT = 20
-# Playlist browser: server-side pagination and the lazy "add all" window.
-PLAYLIST_PAGE_SIZE = 50
-PLAYLIST_WINDOW = 100
-PLAYLIST_SESSION_TTL = 900.0
-PLAYLIST_SESSIONS_MAX = 24
 
-
-@dataclass
-class QueueItem:
-    """One queued entry.
-
-    A pending item has no track yet: it keeps the page URL and metadata
-    and resolves the direct stream right before playback (playlists can
-    add a hundred of these in an instant). A resolved item carries the
-    ready Playable.
-    """
-
-    track: Any | None
-    requested_by_id: int
-    requested_by_name: str = field(default="")
-    source: str = ""
-    pending_url: str = ""
-    title: str = ""
-    author: str = ""
-    length: int = 0
-    artwork: str | None = None
-    # Autoplay radio items never enter the session history and never block
-    # the queue: they are placeholders the real tracks replace at once.
-    is_autoplay: bool = False
-    # A lazy "load more" marker for a big playlist: (session id, next index).
-    # Popping it pulls the next window of the playlist into the queue. The
-    # link and source let the panel reopen the playlist after the session
-    # expires.
-    more_from_playlist: tuple[int, int] | None = None
-    playlist_url: str = ""
-    playlist_source: str = ""
-
-    @property
-    def display_title(self) -> str:
-        return self.title if self.track is None else self.track.title
-
-    def to_dict(self) -> dict[str, Any]:
-        if self.track is not None:
-            return {
-                "title": self.track.title,
-                "author": self.track.author,
-                "uri": self.track.uri,
-                "length": self.track.length,
-                "artwork": self.track.artwork,
-                "source": self.source or self.track.source,
-                "requested_by": self.requested_by_name,
-            }
-        base = {
-            "title": self.title or self.pending_url,
-            "author": self.author,
-            "uri": self.pending_url,
-            "length": self.length,
-            "artwork": self.artwork,
-            "source": self.source,
-            "requested_by": self.requested_by_name,
-            "requested_by_id": self.requested_by_id,
-        }
-        if self.more_from_playlist is not None:
-            base["source"] = "playlist"
-            base["playlist_id"] = self.more_from_playlist[0]
-            base["playlist_next"] = self.more_from_playlist[1]
-            base["playlist_url"] = self.playlist_url
-            base["playlist_source"] = self.playlist_source
-        return base
-
-
-class MusicServiceError(Exception):
-    """Error in music control. Show the message text to the user."""
-
-
-@dataclass
-class PlaylistSession:
-    """A cached flat playlist for the panel browser.
-
-    Entries are raw dicts for yt/sc (page URLs, resolved lazily at play time)
-    or ready Playables for ym. The session lives in memory for a short while:
-    the panel pages through it and bulk-adds from it.
-    """
-
-    id: int
-    title: str
-    source: str
-    url: str
-    entries: list[Any]
-    created: float
-
-    def expired(self) -> bool:
-        import time
-
-        return (time.monotonic() - self.created) > PLAYLIST_SESSION_TTL
-
-
-class MusicService:
+class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, MusicPersistenceMixin):
     """Holds the music state for all guilds. The slash commands and the web API use this service."""
 
     def __init__(self, bot: discord.Client, db: Database, config: Config) -> None:
@@ -564,6 +479,10 @@ class MusicService:
         tracks = (result.tracks if isinstance(result, wavelink.Playlist) else result)[:cap]
         for t in tracks:
             self.track_cache[t.encoded] = t._raw_data  # noqa: SLF001 - reuse the payload Lavalink already returned
+        if len(self.track_cache) > TRACK_CACHE_MAX:
+            drop_count = len(self.track_cache) - TRACK_CACHE_MAX
+            for k in list(self.track_cache.keys())[:drop_count]:
+                self.track_cache.pop(k, None)
         rows = [self._track_dict(t) for t in tracks]
         if performer:
             rows = [r for r in rows if self._author_matches(r, needle)]
@@ -888,8 +807,7 @@ class MusicService:
             return "/playlists/" in q or ("/album/" in q and "/track/" not in q)
         if any(host in q for host in vk_music.VK_HOSTS):
             return (
-                vk_music.parse_playlist_url(query) is not None
-                or vk_music.parse_audios_url(query) is not None
+                vk_music.parse_playlist_url(query) is not None or vk_music.parse_audios_url(query) is not None
             )
         return False
 
@@ -1008,9 +926,7 @@ class MusicService:
                             item.artwork = vk_art
                         logger.info("VK resolve via browser sidecar: %s_%s", *parsed)
                     else:
-                        logger.warning(
-                            "VK sidecar URL failed to load: %s", stream[:120]
-                        )
+                        logger.warning("VK sidecar URL failed to load: %s", stream[:120])
             if track is not None:
                 track._title = item.title or track.title  # noqa: SLF001 - Lavalink only sees the CDN filename
                 track._author = item.author or track.author  # noqa: SLF001
@@ -1081,9 +997,7 @@ class MusicService:
             if resp.status_code == 200:
                 data = resp.json()
                 return data.get("url"), data.get("artwork")
-            logger.warning(
-                "VK resolver %s: %s %s", owner_id, resp.status_code, resp.text[:200]
-            )
+            logger.warning("VK resolver %s: %s %s", owner_id, resp.status_code, resp.text[:200])
         except Exception:  # noqa: BLE001 - the sidecar is optional
             logger.exception("VK resolver unreachable")
         return None, None
@@ -1129,13 +1043,27 @@ class MusicService:
                 embed.set_thumbnail(url=item.artwork)
             embed.add_field(
                 name="Up next",
-                value=(queue[0].display_title[:200] if queue else "*Queue is empty — add tracks from the panel*"),
+                value=(
+                    queue[0].display_title[:200] if queue else "*Queue is empty — add tracks from the panel*"
+                ),
                 inline=False,
             )
             minutes, seconds = divmod(total // 1000, 60)
-            total_str = f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}" if minutes >= 60 else f"{minutes}:{seconds:02d}"
-            src = {"yt": "YouTube", "sc": "SoundCloud", "vk": "VK", "ym": "Yandex Music",
-                   "local": "Local library", "direct": "VK (userscript)", "radio": "Radio", "archive": "Archive.org"}
+            total_str = (
+                f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}"
+                if minutes >= 60
+                else f"{minutes}:{seconds:02d}"
+            )
+            src = {
+                "yt": "YouTube",
+                "sc": "SoundCloud",
+                "vk": "VK",
+                "ym": "Yandex Music",
+                "local": "Local library",
+                "direct": "VK (userscript)",
+                "radio": "Radio",
+                "archive": "Archive.org",
+            }
             embed.add_field(name="Queue", value=f"{len(queue)} track(s) · {total_str}", inline=True)
             # An unknown source (old snapshots) must not render an empty line.
             embed.add_field(name="Source", value=src.get(item.source, "Unknown") or "Unknown", inline=True)
@@ -1171,67 +1099,8 @@ class MusicService:
         """/nowplaying: its message becomes the live now-playing card. The
         following tracks edit it in place (the announcement channel moves
         with it, so the Manage toggle stays truthful)."""
-        await self.db.update_guild_settings(
-            guild_id, np_channel_id=channel_id, np_message_id=message_id
-        )
+        await self.db.update_guild_settings(guild_id, np_channel_id=channel_id, np_message_id=message_id)
         self.np_recreate.discard(guild_id)
-
-    # --- fun effects: Lavalink filter presets ---
-
-    EFFECT_PRESETS: dict[str, str] = {
-        "none": "Clear",
-        "nightcore": "Nightcore",
-        "slowed": "Slowed",
-        "chipmunk": "Chipmunk",
-        "deep": "Deep voice",
-        "speed15": "×1.5 speed",
-        "bass": "Bass boost",
-        "underwater": "Underwater",
-        "8d": "8D audio",
-        "robot": "Robot",
-        "karaoke": "Karaoke",
-    }
-
-    def _effect_filters(self, preset: str) -> wavelink.Filters | None:
-        """Build the filter payload; None clears everything back to plain."""
-        f = wavelink.Filters()
-        if preset == "nightcore":
-            f.timescale.set(speed=1.25, pitch=1.22)
-        elif preset == "slowed":
-            f.timescale.set(speed=0.82, pitch=0.85)
-        elif preset == "chipmunk":
-            f.timescale.set(speed=1.3, pitch=1.7)
-        elif preset == "deep":
-            f.timescale.set(pitch=0.7)
-        elif preset == "speed15":
-            # Podcast pace: tempo only, the pitch stays natural.
-            f.timescale.set(rate=1.5)
-        elif preset == "bass":
-            f.equalizer.set(bands=[{"band": n, "gain": g} for n, g in ((0, 0.5), (1, 0.45), (2, 0.3), (3, 0.15))])
-        elif preset == "underwater":
-            f.low_pass.set(smoothing=250.0)
-            f.tremolo.set(frequency=2.0, depth=0.3)
-        elif preset == "8d":
-            f.rotation.set(rotationHz=0.15)
-        elif preset == "robot":
-            f.vibrato.set(frequency=8.0, depth=0.9)
-            f.tremolo.set(frequency=6.0, depth=0.5)
-        elif preset == "karaoke":
-            f.karaoke.set(level=1.0, monoLevel=1.0, filterBand=220.0, filterWidth=100.0)
-        else:
-            return None
-        return f
-
-    async def set_effect(self, guild_id: int, name: str) -> None:
-        if name not in self.EFFECT_PRESETS:
-            raise MusicServiceError("Unknown effect.")
-        player = self.get_player(guild_id)
-        if player is None:
-            raise MusicServiceError("Bot is not connected to a voice channel.")
-        # set_filters(None) clears the payload; a fresh Filters() resets all
-        # filters back to neutral, which is exactly the plain playback.
-        await player.set_filters(self._effect_filters(name), seek=True)
-        self.effects[guild_id] = name
 
     async def _play_item(self, guild_id: int, item: QueueItem) -> None:
         player = self.get_player(guild_id)
@@ -1255,7 +1124,9 @@ class MusicService:
         effect = self.effects.get(guild_id, "none")
         logger.info(
             "Play %r [%s] %s%s",
-            item.display_title[:48], item.source, uri[:110],
+            item.display_title[:48],
+            item.source,
+            uri[:110],
             f" [effect:{effect}]" if effect != "none" else "",
         )
         if ".aac" in uri.lower():
@@ -1350,8 +1221,11 @@ class MusicService:
                 queue.insert(
                     len(window),
                     self._playlist_marker(
-                        item.more_from_playlist[0], next_index, left,
-                        item.requested_by_id, item.requested_by_name,
+                        item.more_from_playlist[0],
+                        next_index,
+                        left,
+                        item.requested_by_id,
+                        item.requested_by_name,
                         url=session.url if session else item.playlist_url,
                         source=session.source if session else item.playlist_source,
                     ),
@@ -1478,7 +1352,11 @@ class MusicService:
         for _ in range(3):
             if len(tried) >= len(tracks):
                 break
-            pick = chosen if chosen["uri"] not in tried else random.choice([t for t in tracks if t["uri"] not in tried] or tracks)
+            pick = (
+                chosen
+                if chosen["uri"] not in tried
+                else random.choice([t for t in tracks if t["uri"] not in tried] or tracks)
+            )
             tried.add(pick["uri"])
             track = await self._load_stream(pick["uri"])
             if track is None:
@@ -1603,252 +1481,6 @@ class MusicService:
         queue.extend(markers)
         return len(items)
 
-    # --- playlist browser (panel) ---
-
-    def looks_like_playlist(self, query: str, source: str) -> bool:
-        return self._is_playlist_url(query) and self._detect_source(query, source) in ("yt", "sc", "ym", "vk")
-
-    async def open_playlist(self, query: str, source: str) -> PlaylistSession:
-        """Read a playlist into a cached session for the panel browser."""
-        source = self._detect_source(query, source)
-        if source == "ym":
-            result = await self._lavalink_load_with_retry(query)
-            entries = list(getattr(result, "tracks", None) or [])
-            title = str(getattr(result, "name", None) or "Playlist")
-        elif source == "vk":
-            token, ua = await self._vk_token()
-            title, entries = await self._vk_playlist_entries(token, query, ua=ua)
-            title = title or "Playlist"
-        else:
-            title, entries = await self._resolve_playlist(query)
-            title = title or "Playlist"
-        if not entries:
-            raise MusicServiceError("The playlist is empty or cannot be read.")
-        self._playlist_seq += 1
-        import time
-
-        session = PlaylistSession(
-            id=self._playlist_seq,
-            title=title,
-            source=source,
-            url=query,
-            entries=entries[:3000],
-            created=time.monotonic(),
-        )
-        self._store_session(session)
-        return session
-
-    def _store_session(self, session: PlaylistSession) -> None:
-        for pid in [p for p, s in self.playlist_sessions.items() if s.expired()]:
-            del self.playlist_sessions[pid]
-        if len(self.playlist_sessions) >= PLAYLIST_SESSIONS_MAX:
-            oldest = min(self.playlist_sessions, key=lambda p: self.playlist_sessions[p].created)
-            del self.playlist_sessions[oldest]
-        self.playlist_sessions[session.id] = session
-
-    def _session(self, playlist_id: int) -> PlaylistSession:
-        session = self.playlist_sessions.get(playlist_id)
-        if session is None or session.expired():
-            raise MusicServiceError("This playlist preview has expired. Open the link again.")
-        return session
-
-    def playlist_export(self, playlist_id: int) -> dict[str, Any]:
-        """Every entry of an open playlist session, mapped for the personal
-        playlist importer."""
-        session = self._session(playlist_id)
-        return {
-            "title": session.title,
-            "source": session.source,
-            "tracks": [
-                {
-                    "title": self._entry_title(e),
-                    "author": self._entry_author(e),
-                    "uri": self._entry_uri(e),
-                    "length_ms": self._entry_length(e),
-                    "artwork": self._entry_artwork(e),
-                }
-                for e in session.entries
-            ],
-        }
-
-    def playlist_page(self, playlist_id: int, page: int, query: str = "") -> dict[str, Any]:
-        """One page of the playlist for the panel browser, with a filter."""
-        session = self._session(playlist_id)
-        needle = query.strip().lower()
-        entries = [
-            (i, e)
-            for i, e in enumerate(session.entries)
-            if not needle
-            or needle in self._entry_title(e).lower()
-            or needle in self._entry_author(e).lower()
-        ]
-        pages = max(1, -(-len(entries) // PLAYLIST_PAGE_SIZE))
-        page = max(0, min(page, pages - 1))
-        chunk = entries[page * PLAYLIST_PAGE_SIZE : (page + 1) * PLAYLIST_PAGE_SIZE]
-        return {
-            "id": session.id,
-            "title": session.title,
-            "source": session.source,
-            "total": len(session.entries),
-            "matched": len(entries),
-            "page": page,
-            "pages": pages,
-            "tracks": [
-                {
-                    "index": i,
-                    "title": self._entry_title(e),
-                    "author": self._entry_author(e),
-                    "length": self._entry_length(e),
-                    "artwork": self._entry_artwork(e),
-                    "uri": self._entry_uri(e),
-                }
-                for i, e in chunk
-            ],
-        }
-
-    @staticmethod
-    def _entry_title(entry: Any) -> str:
-        return str(entry.title if isinstance(entry, wavelink.Playable) else entry.get("title") or "?")
-
-    @staticmethod
-    def _entry_author(entry: Any) -> str:
-        return str(
-            (entry.author or "") if isinstance(entry, wavelink.Playable) else entry.get("author") or ""
-        )
-
-    @staticmethod
-    def _entry_length(entry: Any) -> int:
-        return int(entry.length if isinstance(entry, wavelink.Playable) else entry.get("duration") or 0)
-
-    @staticmethod
-    def _entry_artwork(entry: Any) -> str | None:
-        return entry.artwork if isinstance(entry, wavelink.Playable) else entry.get("artwork")
-
-    @staticmethod
-    def _entry_uri(entry: Any) -> str:
-        return str(entry.uri if isinstance(entry, wavelink.Playable) else entry.get("url") or "")
-
-    def _entry_to_item(
-        self, entry: Any, session: PlaylistSession, requester_id: int, requester_name: str
-    ) -> QueueItem:
-        if isinstance(entry, wavelink.Playable):
-            return QueueItem(
-                track=entry,
-                requested_by_id=requester_id,
-                requested_by_name=requester_name,
-                source=session.source,
-            )
-        return QueueItem(
-            track=None,
-            requested_by_id=requester_id,
-            requested_by_name=requester_name,
-            source=session.source,
-            pending_url=entry.get("url") or "",
-            title=self._entry_title(entry),
-            author=self._entry_author(entry),
-            length=self._entry_length(entry),
-            artwork=self._entry_artwork(entry),
-        )
-
-    def _playlist_marker(
-        self,
-        playlist_id: int,
-        next_index: int,
-        remaining: int,
-        requester_id: int,
-        requester_name: str,
-        url: str = "",
-        source: str = "",
-    ) -> QueueItem:
-        return QueueItem(
-            track=None,
-            requested_by_id=requester_id,
-            requested_by_name=requester_name,
-            source="playlist",
-            title=f"{remaining} more tracks",
-            more_from_playlist=(playlist_id, next_index),
-            playlist_url=url,
-            playlist_source=source,
-        )
-
-    def _expand_marker(self, marker: QueueItem) -> tuple[list[QueueItem], int | None]:
-        """The next window of a lazy playlist. None next index = the end."""
-        playlist_id, next_index = marker.more_from_playlist or (0, 0)
-        session = self.playlist_sessions.get(playlist_id)
-        if session is None or session.expired() or next_index >= len(session.entries):
-            return [], None
-        window = session.entries[next_index : next_index + PLAYLIST_WINDOW]
-        items = [
-            self._entry_to_item(e, session, marker.requested_by_id, marker.requested_by_name) for e in window
-        ]
-        new_next = next_index + len(window)
-        return items, (new_next if new_next < len(session.entries) else None)
-
-    async def add_playlist_tracks(
-        self, guild_id: int, playlist_id: int, indices: list[int], requester_id: int, requester_name: str
-    ) -> int:
-        """Queue selected playlist tracks (the panel caps the list size)."""
-        session = self._session(playlist_id)
-        picked = sorted({i for i in indices if 0 <= i < len(session.entries)})[:200]
-        if not picked:
-            raise MusicServiceError("No tracks selected.")
-        player = self.get_player(guild_id)
-        queue = self._queue(guild_id)
-        was_idle = not queue and (player is None or not player.playing)
-        items = [
-            self._entry_to_item(session.entries[i], session, requester_id, requester_name) for i in picked
-        ]
-        queue.extend(items)
-        if was_idle and player is not None and items:
-            first = queue.popleft()
-            self.current_items[guild_id] = first
-            await self._play_item(guild_id, first)
-        await self.db.audit(
-            "music.playlist_add",
-            guild_id=guild_id,
-            actor_id=requester_id,
-            details={"playlist": session.title, "added": len(items)},
-        )
-        return len(items)
-
-    async def queue_entire_playlist(
-        self, guild_id: int, playlist_id: int, requester_id: int, requester_name: str
-    ) -> dict[str, Any]:
-        """Lazy "add all": the first window now, a marker pulls the rest.
-
-        The marker at the end of the queue expands when the auto-advance
-        reaches it, so a 1500-track playlist never resolves at once.
-        """
-        session = self._session(playlist_id)
-        player = self.get_player(guild_id)
-        queue = self._queue(guild_id)
-        was_idle = not queue and (player is None or not player.playing)
-        window, next_index = self._expand_marker(
-            self._playlist_marker(session.id, 0, len(session.entries), requester_id, requester_name)
-        )
-        if not window:
-            raise MusicServiceError("The playlist is empty or cannot be read.")
-        queue.extend(window)
-        remaining = len(session.entries) - len(window)
-        if next_index is not None:
-            queue.append(
-                self._playlist_marker(
-                    session.id, next_index, remaining, requester_id, requester_name,
-                    url=session.url, source=session.source,
-                )
-            )
-        if was_idle and player is not None:
-            first = queue.popleft()
-            self.current_items[guild_id] = first
-            await self._play_item(guild_id, first)
-        await self.db.audit(
-            "music.playlist_add_all",
-            guild_id=guild_id,
-            actor_id=requester_id,
-            details={"playlist": session.title, "total": len(session.entries)},
-        )
-        return {"queued": len(window), "remaining": remaining, "total": len(session.entries)}
-
     async def play_pending_now(
         self, guild_id: int, item: QueueItem, requester_id: int, details: dict[str, Any] | None = None
     ) -> str:
@@ -1898,7 +1530,6 @@ class MusicService:
         )
         return item.display_title
 
-
     async def skip(self, guild_id: int, requester_id: int) -> bool:
         player = self._require_player(guild_id)
         if not player.playing:
@@ -1942,7 +1573,9 @@ class MusicService:
         await self.db.audit("music.previous", guild_id=guild_id, actor_id=requester_id)
         return item.display_title
 
-    async def replay_played(self, guild_id: int, position: int, requester_id: int, requester_name: str = "") -> str:
+    async def replay_played(
+        self, guild_id: int, position: int, requester_id: int, requester_name: str = ""
+    ) -> str:
         """Play a session history entry as the panel shows it: position 0 is
         the newest row — the currently playing track (recorded at start),
         so replaying it just restarts. Other entries leave the list and
@@ -1969,7 +1602,9 @@ class MusicService:
         )
         return item.display_title
 
-    async def requeue_played(self, guild_id: int, position: int, requester_id: int, requester_name: str = "") -> str:
+    async def requeue_played(
+        self, guild_id: int, position: int, requester_id: int, requester_name: str = ""
+    ) -> str:
         """Append a session history entry back to the queue; playback keeps
         going and the entry stays in the history (re-add works repeatedly).
         The acting user becomes the requester of the queued copy."""
@@ -2000,61 +1635,8 @@ class MusicService:
         del queue[index]
         self.current_items[guild_id] = item
         await self._play_item(guild_id, item)
-        await self.db.audit(
-            "music.jump", guild_id=guild_id, actor_id=requester_id, details={"index": index}
-        )
+        await self.db.audit("music.jump", guild_id=guild_id, actor_id=requester_id, details={"index": index})
         return item.display_title
-
-    async def expand_queue_playlist(self, guild_id: int, index: int, requester_id: int) -> dict[str, Any]:
-        """The marker row click: splice the next page of the playlist into the
-        queue right above the marker. Tracks queued after the marker keep
-        their order. An expired session is re-read from the stored link."""
-        queue = self._queue(guild_id)
-        if index < 0 or index >= len(queue):
-            raise MusicServiceError("That queue position does not exist.")
-        marker = queue[index]
-        if marker.more_from_playlist is None:
-            raise MusicServiceError("That entry is not a playlist marker.")
-        session = self.playlist_sessions.get(marker.more_from_playlist[0])
-        if session is None or session.expired():
-            if not marker.playlist_url:
-                raise MusicServiceError("This playlist preview has expired. Open the link again.")
-            session = await self.open_playlist(marker.playlist_url, marker.playlist_source or "yt")
-        next_index = marker.more_from_playlist[1]
-        chunk = session.entries[next_index : next_index + PLAYLIST_PAGE_SIZE]
-        if not chunk:
-            # Everything the session holds is queued already.
-            del queue[index]
-            return {"expanded": 0, "remaining": 0, "total": len(session.entries)}
-        items = [
-            self._entry_to_item(e, session, marker.requested_by_id, marker.requested_by_name)
-            for e in chunk
-        ]
-        del queue[index]
-        for offset, it in enumerate(items):
-            queue.insert(index + offset, it)
-        new_next = next_index + len(chunk)
-        remaining = max(0, len(session.entries) - new_next)
-        if remaining > 0:
-            queue.insert(
-                index + len(items),
-                self._playlist_marker(
-                    session.id,
-                    new_next,
-                    remaining,
-                    marker.requested_by_id,
-                    marker.requested_by_name,
-                    url=session.url,
-                    source=session.source,
-                ),
-            )
-        await self.db.audit(
-            "music.playlist_expand",
-            guild_id=guild_id,
-            actor_id=requester_id,
-            details={"playlist": session.title, "expanded": len(items), "remaining": remaining},
-        )
-        return {"expanded": len(items), "remaining": remaining, "total": len(session.entries)}
 
     async def stop(self, guild_id: int, requester_id: int) -> None:
         player = self._require_player(guild_id)
@@ -2084,8 +1666,10 @@ class MusicService:
             await self.skip(guild_id, requester_id)
             return {"skipped": True, "votes": len(votes), "needed": needed}
         await self.notify(
-            guild_id, "player", "Skip vote",
-            f"{len(votes)}/{needed} to skip \"{title}\".",
+            guild_id,
+            "player",
+            "Skip vote",
+            f'{len(votes)}/{needed} to skip "{title}".',
         )
         return {"skipped": False, "votes": len(votes), "needed": needed}
 
@@ -2102,69 +1686,6 @@ class MusicService:
         player = self._require_player(guild_id)
         await player.set_volume(volume)
         return volume
-
-    # --- sleep timer ---
-
-    SLEEP_FADE_SECONDS = 15.0
-
-    def set_sleep(self, guild_id: int, seconds: float | None) -> float | None:
-        """Schedule a fade-out + pause; None cancels. Returns the deadline."""
-        old_task = self.sleep_tasks.pop(guild_id, None)
-        if old_task is not None:
-            old_task.cancel()
-        if seconds is None:
-            self.sleep_deadlines.pop(guild_id, None)
-            self.sleep_volume.pop(guild_id, None)
-            return None
-        deadline = time.monotonic() + seconds
-        self.sleep_deadlines[guild_id] = deadline
-        self.sleep_tasks[guild_id] = asyncio.create_task(self._sleep_run(guild_id, seconds))
-        return deadline
-
-    def cancel_sleep(self, guild_id: int) -> None:
-        """Undo a fired sleep timer (the user resumed playback manually)."""
-        task = self.sleep_tasks.pop(guild_id, None)
-        if task is not None:
-            task.cancel()
-        self.sleep_deadlines.pop(guild_id, None)
-        volume = self.sleep_volume.pop(guild_id, None)
-        player = self.get_player(guild_id)
-        if volume is not None and player is not None:
-            asyncio.create_task(player.set_volume(volume))
-
-    async def _sleep_run(self, guild_id: int, seconds: float) -> None:
-        try:
-            player = self._require_player(guild_id)
-            fade = min(self.SLEEP_FADE_SECONDS, max(seconds, 0.0))
-            base = player.volume or 100
-            self.sleep_volume[guild_id] = base
-            if fade > 0:
-                await asyncio.sleep(seconds - fade)
-                steps = 10
-                for n in range(1, steps + 1):
-                    if guild_id not in self.sleep_deadlines:
-                        return  # cancelled mid-fade
-                    await player.set_volume(max(1, round(base * (1.0 - n / steps))))
-                    await asyncio.sleep(fade / steps)
-            if guild_id not in self.sleep_deadlines:
-                return
-            if player.playing:
-                await player.pause(True)
-            # Keep the volume at zero only while paused: the manual resume
-            # path (set_paused) restores it via cancel_sleep.
-            await self.notify(guild_id, "player", "Sleep timer", "Playback paused, sleep timer done.")
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - a sleep timer must never crash the service
-            logger.exception("Sleep timer failed for guild %s", guild_id)
-        finally:
-            self.sleep_tasks.pop(guild_id, None)
-
-    def sleep_remaining(self, guild_id: int) -> int | None:
-        deadline = self.sleep_deadlines.get(guild_id)
-        if deadline is None:
-            return None
-        return max(0, round(deadline - time.monotonic()))
 
     async def seek(self, guild_id: int, position_ms: int) -> None:
         player = self._require_player(guild_id)
@@ -2210,7 +1731,11 @@ class MusicService:
         }
         # Fill in cached covers for tracks that lost theirs (pending items,
         # history rows, playlist entries). Decorative: never fatal.
-        rows = ([state_dict["current"]] if state_dict["current"] else []) + state_dict["queue"] + state_dict["played"]
+        rows = (
+            ([state_dict["current"]] if state_dict["current"] else [])
+            + state_dict["queue"]
+            + state_dict["played"]
+        )
         missing = [self.db.artwork_key(r.get("title"), r.get("author")) for r in rows if not r.get("artwork")]
         try:
             covers = await self.db.get_track_artworks(missing)
@@ -2220,171 +1745,3 @@ class MusicService:
         except Exception:  # noqa: BLE001 - covers are decorative
             pass
         return state_dict
-
-    # --- state persistence across restarts ---
-
-    @staticmethod
-    def _item_from_payload(d: dict[str, Any]) -> QueueItem:
-        if d.get("source") == "playlist" and d.get("playlist_id") is not None:
-            return QueueItem(
-                track=None,
-                requested_by_id=int(d.get("requested_by_id") or 0),
-                requested_by_name=str(d.get("requested_by") or ""),
-                source="playlist",
-                title=str(d.get("title") or ""),
-                more_from_playlist=(int(d["playlist_id"]), int(d.get("playlist_next") or 0)),
-                playlist_url=str(d.get("playlist_url") or ""),
-                playlist_source=str(d.get("playlist_source") or ""),
-            )
-        return QueueItem(
-            track=None,
-            requested_by_id=int(d.get("requested_by_id") or 0),
-            requested_by_name=str(d.get("requested_by") or ""),
-            source=str(d.get("source") or ""),
-            pending_url=str(d.get("uri") or ""),
-            title=str(d.get("title") or ""),
-            author=str(d.get("author") or ""),
-            length=int(d.get("length") or 0),
-            artwork=d.get("artwork"),
-        )
-
-    def _guild_state_payload(self, guild_id: int) -> dict[str, Any] | None:
-        """The snapshot to save, or None when the guild has nothing worth keeping."""
-        queue_items = list(self.queues.get(guild_id) or [])
-        current = self.current_items.get(guild_id)
-        if (
-            current is not None
-            and current.track is not None
-            and not current.is_autoplay
-            and current.more_from_playlist is None
-        ):
-            # The interrupted track returns as the queue head on restore.
-            queue_items = [current] + queue_items
-        history = list(self.played.get(guild_id) or [])
-        repeat = self.repeat_modes.get(guild_id, "off")
-        # get_player needs the bot (it resolves the guild); the service also
-        # runs in tests and at restore time without one.
-        player = self.get_player(guild_id) if self.bot is not None else None
-        if not queue_items and not history and repeat == "off":
-            return None
-        return {
-            "queue": [i.to_dict() for i in queue_items],
-            # Newest first, matching the panel view.
-            "played": [i.to_dict() for i in reversed(history)],
-            "repeat": repeat,
-            "voice_channel_id": player.channel.id if player is not None and player.channel else None,
-            "effect": self.effects.get(guild_id),
-        }
-
-    async def persist_state(self) -> None:
-        """Write the music state of every guild into the database."""
-        guilds = set(self.queues) | set(self.current_items) | set(self.played) | {
-            g for g, m in self.repeat_modes.items() if m != "off"
-        }
-        saved: set[int] = set()
-        for gid in guilds:
-            payload = self._guild_state_payload(gid)
-            if payload is None:
-                continue
-            await self.db.save_music_snapshot(gid, payload)
-            saved.add(gid)
-        for gid in await self.db.load_music_snapshots():
-            if gid not in saved:
-                await self.db.delete_music_snapshot(gid)
-
-    async def restore_state(self) -> None:
-        """Rebuild queues, history and repeat modes saved before a restart."""
-        snapshots = await self.db.load_music_snapshots()
-        markers: list[tuple[int, QueueItem]] = []
-        for raw_gid, data in snapshots.items():
-            gid = int(raw_gid)
-            queue_items = [self._item_from_payload(d) for d in data.get("queue") or []]
-            if queue_items:
-                self.queues[gid] = deque(queue_items)
-                markers.extend((gid, it) for it in queue_items if it.more_from_playlist is not None)
-            history = [self._item_from_payload(d) for d in reversed(data.get("played") or [])]
-            if history:
-                # Same dedupe as live plays: a restored snapshot may still
-                # carry repeated entries from before the rule existed.
-                seen: set[str] = set()
-                deduped: list[QueueItem] = []
-                for it in reversed(history):
-                    key = self._played_key(it)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    deduped.append(it)
-                self.played[gid] = deque(reversed(deduped[-PLAYED_LIMIT:]), maxlen=PLAYED_LIMIT)
-            repeat = data.get("repeat")
-            if repeat in ("off", "one", "all") and repeat != "off":
-                self.repeat_modes[gid] = repeat
-            if data.get("voice_channel_id"):
-                self.pending_rejoin[gid] = {
-                    "channel_id": int(data["voice_channel_id"]),
-                    "effect": data.get("effect"),
-                }
-        if markers:
-            # Lazy markers point at in-memory sessions that a restart wiped;
-            # re-read their playlists to hand the markers fresh sessions.
-            task = asyncio.create_task(self._rebind_markers(markers))
-            task.add_done_callback(lambda t: t.exception() and logger.exception("Marker rebind failed"))
-
-    async def rejoin_voice(self) -> None:
-        """Rejoin the voice channels saved before a restart and resume the
-        queues. Called once from on_ready; failures drop the rejoin for
-        that guild without touching the persisted queue."""
-        if self.rejoined:
-            return
-        self.rejoined = True
-        for gid, job in list(self.pending_rejoin.items()):
-            try:
-                await self.connect(gid, int(job["channel_id"]), 0)
-                effect = job.get("effect")
-                if effect and effect != "none":
-                    await self.set_effect(gid, effect)
-                self.np_recreate.add(gid)  # a fresh voice session: a fresh NP message
-                logger.info("Rejoined voice in guild %s after restart", gid)
-            except Exception as exc:  # noqa: BLE001 - nobody may be there anymore
-                logger.warning("Voice rejoin skipped for guild %s: %s", gid, exc)
-            finally:
-                self.pending_rejoin.pop(gid, None)
-
-    async def _rebind_markers(self, pairs: list[tuple[int, QueueItem]]) -> None:
-        changed = False
-        for gid, marker in pairs:
-            try:
-                fresh = await self.open_playlist(marker.playlist_url, marker.playlist_source or "yt")
-            except Exception:  # noqa: BLE001 - a dead link drops the marker, not the queue
-                logger.warning("Could not re-read playlist %s for a marker", marker.playlist_url)
-                continue
-            queue = self.queues.get(gid)
-            if not queue:
-                continue
-            next_index = marker.more_from_playlist[1]
-            for i, it in enumerate(queue):
-                if (
-                    it.more_from_playlist is not None
-                    and it.playlist_url == marker.playlist_url
-                    and it.more_from_playlist[1] == next_index
-                ):
-                    queue[i] = self._playlist_marker(
-                        fresh.id,
-                        next_index,
-                        max(0, len(fresh.entries) - next_index),
-                        it.requested_by_id,
-                        it.requested_by_name,
-                        url=fresh.url,
-                        source=fresh.source,
-                    )
-                    changed = True
-                    break
-        if changed:
-            await self.persist_state()
-
-    async def periodic_persist(self, interval: float = 15.0) -> None:
-        while True:
-            await asyncio.sleep(interval)
-            try:
-                await self.persist_state()
-            except Exception:  # noqa: BLE001 - persistence must never crash the loop
-                logger.exception("Failed to persist the music state")

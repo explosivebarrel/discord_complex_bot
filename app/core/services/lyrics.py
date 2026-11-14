@@ -6,11 +6,10 @@ another cycle (a track that has no lyrics today rarely grows them
 tomorrow). syncedLyrics comes in LRC format "[mm:ss.xx] text" and is
 parsed into [seconds, text] pairs for the panel's karaoke-style view.
 """
+
 from __future__ import annotations
 
-import asyncio
 import re
-import time
 from typing import Any
 
 import httpx

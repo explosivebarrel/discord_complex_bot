@@ -17,12 +17,10 @@ import asyncio
 import contextlib
 import json
 import logging
-import shutil
-import subprocess
 import time
-import wave
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -33,471 +31,43 @@ except ImportError:  # pragma: no cover - allows unit tests without discord
     discord = None  # type: ignore[assignment]
     voice_recv = None  # type: ignore[assignment]
 
-try:
-    import davey
-except ImportError:  # pragma: no cover
-    davey = None  # type: ignore[assignment]
-
-if voice_recv is not None:
-    # Patch discord-ext-voice-recv UDP keepalive:
-    # Upstream bug sets delay=5000 (ms intention) and passes it to time.sleep(5000),
-    # which sleeps for 83 minutes! Without outbound UDP keepalive, Discord voice
-    # servers drop the NAT binding after ~30s of silence, halting incoming audio.
-    if hasattr(voice_recv, "reader") and hasattr(voice_recv.reader, "UDPKeepAlive"):
-        voice_recv.reader.UDPKeepAlive.delay = 5
-
-    # Silence verbose RTCP SenderReport (type 200) info logs from voice_recv reader
-    logging.getLogger("discord.ext.voice_recv.reader").setLevel(logging.WARNING)
-
-    _last_drop_log = 0.0
-
-    # Upstream treats any single decode error as fatal: PacketRouter.run()
-    # dies on the first corrupt RTP packet (a routine thing on real voice
-    # links — loss and reorder happen) and the capture stops after ~0.5s.
-    # Make pop_data skip broken packets instead of killing the capture.
-    _upstream_pop_data = voice_recv.opus.PacketDecoder.pop_data
-
-    def _pop_data_resilient(self, *, timeout: float = 0):
-        global _last_drop_log
-        for _ in range(64):
-            try:
-                return _upstream_pop_data(self, timeout=timeout)
-            except Exception as exc:
-                # Rate-limited: at teardown / loss bursts this fires dozens
-                # of times per second and would drown the logs.
-                import time as _time
-
-                if _time.monotonic() - _last_drop_log > 5:
-                    _last_drop_log = _time.monotonic()
-                    logger.warning("Dropping corrupt voice packets (ssrc %s): %s", self.ssrc, exc)
-        return None
-
-    voice_recv.opus.PacketDecoder.pop_data = _pop_data_resilient
-
-    # DAVE (E2EE): discord.py's voice websocket runs the MLS session on
-    # every voice client (VoiceConnectionState.dave_session), but voice_recv
-    # never unwraps inbound frames — they reach the opus decoder as
-    # ciphertext and decode into loud noise. Unwrap the DAVE layer before
-    # decoding, using the per-sender ratchet of the session discord.py
-    # already maintains.
-    def _dave_decrypt_frame(self, packet) -> None:
-        state = getattr(self.sink.voice_client, "_connection", None)
-        session = getattr(state, "dave_session", None)
-        if session is None or getattr(state, "dave_protocol_version", 0) == 0:
-            return
-        if not packet or not hasattr(packet, "decrypted_data"):
-            return  # fake/silence frames carry no payload
-        payload = bytes(packet.decrypted_data)
-        if payload == b"\xf8\xff\xfe":
-            return  # standard Opus silence packet, already unencrypted
-        if not (session.ready or session.status == davey.SessionStatus.active):
-            return
-        user_id = self._cached_id or self.sink.voice_client._get_id_from_ssrc(self.ssrc)
-        if user_id is None:
-            return  # no sender yet — cannot pick the right ratchet
-        self._cached_id = user_id
-        if hasattr(session, "get_user_ids"):
-            user_ids = {str(uid) for uid in session.get_user_ids()}
-            if user_ids and str(user_id) not in user_ids:
-                return  # sender not in MLS group (e.g. non-E2EE bot) — plain Opus
-        sink = self.sink
-        dumping = getattr(sink, "_dump_dave", False)
-        if dumping:
-            sink._dump_write(self.ssrc, "pre", payload)
-        out = session.decrypt(int(user_id), davey.MediaType.audio, payload)
-        if dumping:
-            sink._dump_write(self.ssrc, "post", bytes(out))
-        packet.decrypted_data = out
-
-    _upstream_process_packet = voice_recv.opus.PacketDecoder._process_packet
-
-    def _process_packet_dave(self, packet):
-        global _last_drop_log
-        try:
-            _dave_decrypt_frame(self, packet)
-        except Exception as exc:
-            err_msg = str(exc)
-            if "NoDecryptorForUser" in err_msg:
-                # Sender not registered in DAVE MLS; packet is plain Opus audio
-                return _upstream_process_packet(self, packet)
-            if "UnencryptedWhenPassthroughDisabled" in err_msg:
-                # Discord client sent unencrypted trailing silence/transition frame
-                if packet and hasattr(packet, "decrypted_data"):
-                    packet.decrypted_data = b"\xf8\xff\xfe"
-                return _upstream_process_packet(self, packet)
-
-            import time as _time
-
-            if _time.monotonic() - _last_drop_log > 5:
-                _last_drop_log = _time.monotonic()
-                logger.warning("DAVE decrypt failed for ssrc %s: %s", self.ssrc, exc)
-            # Crucial: replace failed decrypt payload with silence so opus decoder
-            # never decodes raw encrypted ciphertext into full-scale noise
-            if packet and hasattr(packet, "decrypted_data"):
-                packet.decrypted_data = b"\xf8\xff\xfe"
-        return _upstream_process_packet(self, packet)
-
-    # discord.py swallows MLS commit/welcome failures silently (it sends
-    # an invalid-commit recovery and hangs in pending forever). Surface
-    # them: a failing commit is exactly why a session never turns ready.
-    if davey is not None:
-        for _op in ("process_commit", "process_welcome", "process_proposals"):
-            _upstream_mls = getattr(davey.DaveSession, _op)
-
-            def _mls_logged(self, *args, _op: str = _op, _up=_upstream_mls, **kwargs):
-                try:
-                    return _up(self, *args, **kwargs)
-                except Exception as exc:
-                    logger.error("DAVE MLS %s failed: %r", _op, exc)
-                    raise
-
-            setattr(davey.DaveSession, _op, _mls_logged)
-
-        voice_recv.opus.PacketDecoder._process_packet = _process_packet_dave
-
 from app.core.config import Config
 from app.core.db.database import Database
+from app.core.services.recorder_sink import (
+    SpeakerSink,
+    _dave_decrypt_frame,
+    _process_packet_dave,
+)
+from app.core.services.recorder_utils import (
+    PCM_RATE,
+    WHISPER_RATE,
+    RecordingError,
+    audio_to_whisper_array,
+    compress_recording_audio,
+    detect_speech_language,
+    format_transcript_srt,
+    format_transcript_txt,
+    wav_to_whisper_array,
+)
+
+__all__ = [
+    "PCM_RATE",
+    "WHISPER_RATE",
+    "RecorderService",
+    "RecordingError",
+    "RecordingSession",
+    "SpeakerSink",
+    "_dave_decrypt_frame",
+    "_process_packet_dave",
+    "audio_to_whisper_array",
+    "compress_recording_audio",
+    "detect_speech_language",
+    "format_transcript_srt",
+    "format_transcript_txt",
+    "wav_to_whisper_array",
+]
 
 logger = logging.getLogger(__name__)
-
-PCM_RATE = 48000
-WHISPER_RATE = 16000
-
-
-class RecordingError(Exception):
-    """User-facing recording failure."""
-
-
-def audio_to_whisper_array(path: Path) -> np.ndarray:
-    """Load audio file (WAV or Opus) as mono 16kHz float32 for Whisper."""
-    if path.suffix.lower() == ".wav":
-        return wav_to_whisper_array(path)
-    # If WAV has been purged, decode directly from .opus via ffmpeg
-    if not shutil.which("ffmpeg"):
-        raise RecordingError("ffmpeg is required to decode opus audio")
-    cmd = ["ffmpeg", "-nostdin", "-threads", "1", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if res.returncode != 0 or not res.stdout:
-        return np.zeros(0, dtype=np.float32)
-    audio = np.frombuffer(res.stdout, dtype=np.float32).copy()
-    audio = audio - float(np.mean(audio))
-    peak = float(np.max(np.abs(audio)))
-    if peak > 1e-4:
-        audio = (audio / peak * 0.90).astype(np.float32)
-    return audio
-
-
-def wav_to_whisper_array(path: Path) -> np.ndarray:
-    """Load a per-speaker wav (48kHz stereo s16le) as mono 16kHz float32."""
-    with wave.open(str(path), "rb") as wf:
-        raw = wf.readframes(wf.getnframes())
-    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    # Stereo -> mono, then linear resampling 48k -> 16k (exactly 1/3).
-    samples = samples.reshape(-1, 2).mean(axis=1)
-    target_len = int(len(samples) * WHISPER_RATE / PCM_RATE)
-    if target_len == 0:
-        return np.zeros(0, dtype=np.float32)
-    x_new = np.linspace(0, len(samples) - 1, target_len)
-    audio = np.interp(x_new, np.arange(len(samples)), samples).astype(np.float32)
-    # Remove DC offset (eliminates low-frequency electrical/mic rumble)
-    audio = audio - float(np.mean(audio))
-    # Peak normalization: boost quiet microphones into Whisper's ideal dynamic range
-    peak = float(np.max(np.abs(audio)))
-    if peak > 1e-4:
-        audio = (audio / peak * 0.90).astype(np.float32)
-    return audio
-
-
-def format_transcript_txt(segments: list[dict], usernames: dict[int, str]) -> str:
-    lines = []
-    for seg in segments:
-        name = seg.get("username") or usernames.get(seg["user_id"], f"user {seg['user_id']}")
-        ts = int(seg["offset_s"])
-        lines.append(f"[{ts // 3600:02d}:{ts // 60 % 60:02d}:{ts % 60:02d}] {name}: {seg['text']}")
-    return "\n".join(lines)
-
-
-def format_transcript_srt(segments: list[dict], usernames: dict[int, str]) -> str:
-    def _stamp(seconds: float) -> str:
-        ms = int(round(seconds * 1000))
-        h, ms = divmod(ms, 3600000)
-        m, ms = divmod(ms, 60000)
-        s, ms = divmod(ms, 1000)
-        return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
-
-    blocks = []
-    for i, seg in enumerate(segments, 1):
-        name = seg.get("username") or usernames.get(seg["user_id"], f"user {seg['user_id']}")
-        start = _stamp(seg["offset_s"])
-        end = _stamp(seg["offset_s"] + max(seg.get("duration_s", 0.0), 1.0))
-        blocks.append(f"{i}\n{start} --> {end}\n{name}: {seg['text']}")
-    return "\n\n".join(blocks) + "\n"
-
-
-def detect_speech_language(audio: np.ndarray, model: Any, default: str = "ru") -> str:
-    """VAD-guided speech language detection.
-
-    Samples solid speech blocks across the audio timeline (avoiding silence/noise)
-    and uses Whisper to detect the spoken language with high confidence.
-    """
-    if len(audio) < WHISPER_RATE:
-        return default
-    try:
-        from faster_whisper.vad import VadOptions, get_speech_timestamps
-
-        ts = get_speech_timestamps(audio, VadOptions(min_speech_duration_ms=500, min_silence_duration_ms=400))
-        if not ts:
-            return default
-        solid = [b for b in ts if (b["end"] - b["start"]) >= WHISPER_RATE * 1.5]
-        if not solid:
-            solid = ts
-
-        # Take up to 3 distributed samples across the timeline
-        n_samples = min(3, len(solid))
-        step = len(solid) // n_samples
-        sampled_blocks = [solid[i * step] for i in range(n_samples)]
-
-        composite_parts = []
-        for b in sampled_blocks:
-            c = audio[b["start"]:b["end"]]
-            composite_parts.append(c[:min(len(c), int(3.5 * WHISPER_RATE))])
-
-        sample = np.concatenate(composite_parts)
-        lang, prob, _ = model.detect_language(sample)
-        logger.info("VAD speech language profiling: detected '%s' (confidence %.2f)", lang, prob)
-        if prob >= 0.40:
-            return lang
-    except Exception:
-        logger.exception("VAD speech language detection failed; falling back to %r", default)
-    return default
-
-
-def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[str, str]:
-    """Compresses speaker WAV files to Opus and creates a mixed call track.
-
-    Uses ffmpeg when available. Returns a mapping of created opus files.
-    """
-    if not shutil.which("ffmpeg"):
-        return {}
-    results: dict[str, str] = {}
-    try:
-        wavs = sorted(p for p in session_dir.glob("*.wav") if p.is_file() and p.stat().st_size > 44)
-        if not wavs:
-            return {}
-
-        for w in wavs:
-            out_opus = w.with_suffix(".opus")
-            cmd = ["ffmpeg", "-y", "-i", str(w), "-c:a", "libopus", "-b:a", "64k", str(out_opus)]
-            try:
-                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
-                if res.returncode == 0 and out_opus.is_file():
-                    results[w.stem] = out_opus.name
-            except subprocess.TimeoutExpired:
-                logger.error("FFmpeg compression timed out after %ss for %s", timeout, w.name)
-                out_opus.unlink(missing_ok=True)
-
-        # Create mixed call audio if 1 or more speakers
-        out_mix = session_dir / "mixed.opus"
-        inputs: list[str] = []
-        for w in wavs:
-            inputs.extend(["-i", str(w)])
-
-        if len(wavs) == 1:
-            cmd = ["ffmpeg", "-y", "-i", str(wavs[0]), "-c:a", "libopus", "-b:a", "96k", str(out_mix)]
-        else:
-            filter_complex = f"amix=inputs={len(wavs)}:duration=longest:dropout_transition=2"
-            cmd = ["ffmpeg", "-y", *inputs, "-filter_complex", filter_complex, "-c:a", "libopus", "-b:a", "96k", str(out_mix)]
-
-        try:
-            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
-            if res.returncode == 0 and out_mix.is_file():
-                results["mixed"] = out_mix.name
-                logger.info("Compressed call audio into %s (%d KB)", out_mix.name, out_mix.stat().st_size // 1024)
-        except subprocess.TimeoutExpired:
-            logger.error("FFmpeg mixing timed out after %ss for %s", timeout, session_dir)
-            out_mix.unlink(missing_ok=True)
-    except Exception:
-        logger.exception("Failed to compress recording audio in %s", session_dir)
-    return results
-
-
-if voice_recv is not None:  # the sink needs the discord.py extension at runtime
-
-    class SpeakerSink(voice_recv.AudioSink):
-        """Writes per-speaker audio in speech activity chunks with exact timecodes."""
-
-        def __init__(
-            self,
-            session_dir: Path,
-            dump_dave: bool = False,
-            record_bots: bool = False,
-            gap_threshold: float = 1.8,
-        ):
-            super().__init__()
-            self._dir = session_dir
-            self._chunks_dir = session_dir / "chunks"
-            self._chunks_dir.mkdir(parents=True, exist_ok=True)
-            self._dump_dave = dump_dave
-            self._record_bots = record_bots
-            self._gap_threshold = gap_threshold
-
-            self._t0 = time.monotonic()
-            self._frames = 0
-            self._users: dict[int, str] = {}
-            self._first_offset: dict[int, float] = {}
-
-            # Chunk tracking per user:
-            self._active_chunks: dict[int, wave.Wave_write | None] = {}
-            self._chunk_idx: dict[int, int] = {}
-            self._chunk_start: dict[int, float] = {}
-            self._last_time: dict[int, float] = {}
-            self._chunks_meta: list[dict[str, Any]] = []
-
-            # Master concatenated wave files per user (for backward compatibility)
-            self._files: dict[int, wave.Wave_write] = {}
-            self._dumps: dict[tuple[int, str], object] = {}
-
-        def _dump_write(self, ssrc: int, kind: str, payload: bytes) -> None:
-            """Append one length-prefixed frame to a debug dump file."""
-            import struct
-
-            key = (ssrc, kind)
-            f = self._dumps.get(key)
-            if f is None:
-                f = open(self._dir / f"dave_{kind}_{ssrc}.bin", "wb")
-                self._dumps[key] = f
-            f.write(struct.pack(">H", len(payload)) + payload)
-
-        def wants_opus(self) -> bool:
-            return False
-
-        def write(self, user, data) -> None:  # types: discord User | VoiceData
-            vc = getattr(self, "voice_client", None)
-            bot_id = getattr(getattr(vc, "user", None), "id", None)
-            # Never record the recorder bot itself (prevents echo)
-            if user is not None and bot_id is not None and user.id == bot_id:
-                return
-
-            if user is not None and getattr(user, "bot", False) and not self._record_bots:
-                return
-
-            uid: int
-            name: str
-            if user is not None:
-                uid = user.id
-                name = getattr(user, "display_name", None) or getattr(user, "name", str(user.id))
-            else:
-                # If member is not cached (e.g. without Member Intent), resolve via SSRC
-                ssrc = getattr(getattr(data, "packet", None), "ssrc", None)
-                if ssrc is not None and vc is not None:
-                    resolved_id = vc._get_id_from_ssrc(ssrc)
-                    if resolved_id:
-                        uid = resolved_id
-                        member = vc.guild.get_member(uid) if vc.guild else None
-                        name = member.display_name if member else f"user_{uid}"
-                    else:
-                        uid = -int(ssrc)
-                        name = f"Speaker #{ssrc}"
-                else:
-                    return
-
-            now = time.monotonic() - self._t0
-            if uid not in self._files:
-                self._users[uid] = name
-                self._first_offset[uid] = now
-                wf = wave.open(str(self._dir / f"{uid}.wav"), "wb")
-                wf.setnchannels(2)
-                wf.setsampwidth(2)  # s16le
-                wf.setframerate(PCM_RATE)
-                self._files[uid] = wf
-                self._chunk_idx[uid] = 0
-                self._active_chunks[uid] = None
-                self._last_time[uid] = now
-
-            # Check if previous chunk timed out (speech gap > threshold)
-            last_t = self._last_time.get(uid, now)
-            active_chunk = self._active_chunks.get(uid)
-            if active_chunk is None or (now - last_t) > self._gap_threshold:
-                if active_chunk is not None:
-                    try:
-                        active_chunk.close()
-                    except Exception:
-                        pass
-                    start_t = self._chunk_start.get(uid, last_t)
-                    self._chunks_meta.append({
-                        "user_id": uid,
-                        "username": name,
-                        "chunk_index": self._chunk_idx[uid],
-                        "offset_start": round(start_t, 3),
-                        "offset_end": round(last_t + 0.02, 3),
-                        "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
-                        "filename": f"chunks/{uid}_{self._chunk_idx[uid]}.wav",
-                    })
-                    self._chunk_idx[uid] += 1
-
-                # Start new chunk
-                idx = self._chunk_idx[uid]
-                chunk_path = self._chunks_dir / f"{uid}_{idx}.wav"
-                cwf = wave.open(str(chunk_path), "wb")
-                cwf.setnchannels(2)
-                cwf.setsampwidth(2)
-                cwf.setframerate(PCM_RATE)
-                self._active_chunks[uid] = cwf
-                self._chunk_start[uid] = now
-
-            try:
-                if data.pcm:
-                    self._active_chunks[uid].writeframes(data.pcm)
-                    self._files[uid].writeframes(data.pcm)
-                    self._frames += 1
-                    self._last_time[uid] = now
-            except Exception:
-                logger.exception("Failed to write voice frames for user %s", uid)
-
-        def cleanup(self) -> None:
-            # Finalize active chunks
-            for uid, cwf in list(self._active_chunks.items()):
-                if cwf is not None:
-                    try:
-                        cwf.close()
-                    except Exception:
-                        pass
-                    last_t = self._last_time.get(uid, self._chunk_start.get(uid, 0.0))
-                    start_t = self._chunk_start.get(uid, last_t)
-                    self._chunks_meta.append({
-                        "user_id": uid,
-                        "username": self._users.get(uid, f"user {uid}"),
-                        "chunk_index": self._chunk_idx.get(uid, 0),
-                        "offset_start": round(start_t, 3),
-                        "offset_end": round(last_t + 0.02, 3),
-                        "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
-                        "filename": f"chunks/{uid}_{self._chunk_idx.get(uid, 0)}.wav",
-                    })
-            self._active_chunks.clear()
-
-            # Save chunks.json
-            if self._chunks_meta:
-                try:
-                    self._chunks_meta.sort(key=lambda c: (c["offset_start"], c["user_id"]))
-                    (self._dir / "chunks.json").write_text(
-                        json.dumps(self._chunks_meta, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
-                except Exception:
-                    logger.exception("Failed to write chunks.json")
-
-            for wf in self._files.values():
-                try:
-                    wf.close()
-                except Exception:
-                    pass
-            self._files.clear()
-            for f in self._dumps.values():
-                try:
-                    f.close()
-                except Exception:
-                    pass
-            self._dumps.clear()
 
 
 @dataclass
@@ -516,6 +86,7 @@ class RecordingSession:
     prompt: str = ""
     language: str = ""
     chunks: list[dict[str, Any]] = field(default_factory=list)
+    started_at: float = field(default_factory=time.monotonic)
 
 
 class RecorderService:
@@ -564,25 +135,27 @@ class RecorderService:
         """
         if self._client is not None:
             return self._client
+        token = (self.config.recorder_bot_token or "").strip()
+        if not token:
+            raise RecordingError("RECORDER_BOT_TOKEN is not configured.")
         client = discord.Client(intents=discord.Intents.default())
         self._client = client
-        self._client_task = asyncio.create_task(
-            client.start(self.config.recorder_bot_token), name="recorder-client"
-        )
+        task = asyncio.create_task(client.start(token), name="recorder-client")
+        self._client_task = task
 
-        def _dropped(task: asyncio.Task) -> None:
+        def _dropped(t: asyncio.Task) -> None:
             if self._client is client:
                 self._client = None
                 self._client_task = None
 
-        self._client_task.add_done_callback(_dropped)
+        task.add_done_callback(_dropped)
         for _ in range(240):  # up to 2 minutes for the first login
             await asyncio.sleep(0.5)
             if client.is_ready():
                 logger.info("Recorder bot ready as %s#%s", client.user.name, client.user.discriminator)
                 return client
-            if self._client_task.done():
-                exc = self._client_task.exception()
+            if task.done():
+                exc = task.exception()
                 raise RecordingError(f"The recorder bot failed to start: {exc}")
         raise RecordingError("The recorder bot did not come online in time.")
 
@@ -678,8 +251,12 @@ class RecorderService:
         )
         self.sessions[guild_id] = session
         session.watch_task = asyncio.create_task(self._watch(session), name=f"recording-watch-{guild_id}")
-        await self.db.audit("record.start", guild_id=guild_id, actor_id=requester_id,
-                            details={"channel_id": channel.id, "recording_id": row["id"]})
+        await self.db.audit(
+            "record.start",
+            guild_id=guild_id,
+            actor_id=requester_id,
+            details={"channel_id": channel.id, "recording_id": row["id"]},
+        )
         await self.notify(guild_id, "Recording started", f"{channel.name} — the call is being recorded.")
         logger.info("Recording #%s started in guild %s / %s", row["id"], guild_id, channel.name)
         return row
@@ -709,17 +286,23 @@ class RecorderService:
         total_bytes = sum(p.stat().st_size for p in session.speaker_files.values() if p.exists())
         if total_bytes <= 44:  # a bare wav header = nothing was captured
             await self.db.update_recording_status(
-                session.recording_id, "failed",
+                session.recording_id,
+                "failed",
                 error="No speech was captured (nobody talked or the voice stream was silent).",
             )
             await self.notify(guild_id, "Recording failed", "No speech was captured.")
             return await self.db.get_recording(session.recording_id, guild_id)
 
         await self.db.update_recording_status(session.recording_id, "queued")
-        await self.db.audit("record.stop", guild_id=guild_id, actor_id=requester_id,
-                            details={"recording_id": session.recording_id})
-        await self.notify(guild_id, "Recording stopped",
-                          f"Queued for transcription (position {self._queue.qsize() + 1}).")
+        await self.db.audit(
+            "record.stop",
+            guild_id=guild_id,
+            actor_id=requester_id,
+            details={"recording_id": session.recording_id},
+        )
+        await self.notify(
+            guild_id, "Recording stopped", f"Queued for transcription (position {self._queue.qsize() + 1})."
+        )
         self._enqueue(session)
         return await self.db.get_recording(session.recording_id, guild_id)
 
@@ -834,6 +417,24 @@ class RecorderService:
                     pass
                 return
 
+            max_seconds = max(1, getattr(self.config, "recording_max_hours", 6)) * 3600
+            if time.monotonic() - getattr(session, "started_at", time.monotonic()) > max_seconds:
+                logger.warning(
+                    "Recording #%s reached maximum duration limit (%s h); auto-stopping",
+                    session.recording_id,
+                    getattr(self.config, "recording_max_hours", 6),
+                )
+                try:
+                    await self.stop(session.guild_id)
+                except RecordingError:
+                    pass
+                await self.notify(
+                    session.guild_id,
+                    "Recording auto-stopped",
+                    f"Reached maximum allowed duration ({getattr(self.config, 'recording_max_hours', 6)}h).",
+                )
+                return
+
     async def purge_stale_wavs(self) -> int:
         """Purge raw .wav files older than wav_retention_days where .opus exists.
 
@@ -876,9 +477,7 @@ class RecorderService:
     def _enqueue(self, session: RecordingSession) -> None:
         self._queue.put_nowait(session)
         if self._worker_task is None or self._worker_task.done():
-            self._worker_task = asyncio.create_task(
-                self._transcribe_worker(), name="transcribe-worker"
-            )
+            self._worker_task = asyncio.create_task(self._transcribe_worker(), name="transcribe-worker")
 
     async def _transcribe_worker(self) -> None:
         while True:
@@ -938,10 +537,13 @@ class RecorderService:
             if chunks_tar.is_file() and not chunks_dir.exists():
                 try:
                     import tarfile
+
                     with tarfile.open(chunks_tar, "r:gz") as tar:
                         tar.extractall(session_dir)
                 except Exception:
-                    logger.exception("Failed to extract chunks.tar.gz for recording #%s", session.recording_id)
+                    logger.exception(
+                        "Failed to extract chunks.tar.gz for recording #%s", session.recording_id
+                    )
 
             rec_row = await self.db.get_recording(session.recording_id, session.guild_id)
             initial_prompt = (session.prompt or (rec_row.get("prompt") if rec_row else "") or "").strip()
@@ -955,7 +557,9 @@ class RecorderService:
             else:
                 target_lang = ""
 
-            def _transcribe_section(chunk: np.ndarray, lang: str | None = None) -> list[tuple[float, float, str, list[dict]]]:
+            def _transcribe_section(
+                chunk: np.ndarray, lang: str | None = None
+            ) -> list[tuple[float, float, str, list[dict]]]:
                 chosen_lang = lang
                 if not chosen_lang:
                     det_l, prob, all_probs = model.detect_language(chunk)
@@ -1003,7 +607,9 @@ class RecorderService:
                     out.append((round(seg.start, 2), round(dur, 2), txt, words))
                 return out
 
-            def _run(audio: np.ndarray, lang: str | None = None) -> list[tuple[float, float, str, list[dict]]]:
+            def _run(
+                audio: np.ndarray, lang: str | None = None
+            ) -> list[tuple[float, float, str, list[dict]]]:
                 # If explicit language is set (e.g. from session or user config), transcribe directly.
                 if lang or target_lang:
                     return _transcribe_section(audio, lang=lang or target_lang)
@@ -1014,7 +620,9 @@ class RecorderService:
                 from faster_whisper.vad import VadOptions, get_speech_timestamps
 
                 try:
-                    ts = get_speech_timestamps(audio, VadOptions(min_speech_duration_ms=400, min_silence_duration_ms=400))
+                    ts = get_speech_timestamps(
+                        audio, VadOptions(min_speech_duration_ms=400, min_silence_duration_ms=400)
+                    )
                 except Exception:
                     ts = []
 
@@ -1048,7 +656,11 @@ class RecorderService:
                     offset_delta = s_pad / WHISPER_RATE
                     for start_s, dur_s, text, words in sec_res:
                         adj_words = [
-                            {**w, "start": round(offset_delta + w["start"], 2), "end": round(offset_delta + w["end"], 2)}
+                            {
+                                **w,
+                                "start": round(offset_delta + w["start"], 2),
+                                "end": round(offset_delta + w["end"], 2),
+                            }
                             for w in words
                         ]
                         out_segments.append((round(offset_delta + start_s, 2), dur_s, text, adj_words))
@@ -1057,7 +669,9 @@ class RecorderService:
             # Speaker language profiling: pre-detect language per speaker if target_lang is pinned
             speaker_langs: dict[int, str] = {}
             if target_lang:
-                speaker_langs = {uid: target_lang for uid in (session.usernames.keys() or session.speaker_files.keys())}
+                speaker_langs = {
+                    uid: target_lang for uid in (session.usernames.keys() or session.speaker_files.keys())
+                }
 
             chunks_json_path = session_dir / "chunks.json"
             chunks = []
@@ -1082,17 +696,23 @@ class RecorderService:
                     for start, duration, text, words in raw_segments:
                         if not text:
                             continue
-                        segments_out.append({
-                            "user_id": uid,
-                            "username": uname,
-                            "offset_s": round(base_offset + start, 2),
-                            "duration_s": round(duration, 2),
-                            "text": text,
-                            "words": [
-                                {**w, "start": round(base_offset + w["start"], 2), "end": round(base_offset + w["end"], 2)}
-                                for w in words
-                            ],
-                        })
+                        segments_out.append(
+                            {
+                                "user_id": uid,
+                                "username": uname,
+                                "offset_s": round(base_offset + start, 2),
+                                "duration_s": round(duration, 2),
+                                "text": text,
+                                "words": [
+                                    {
+                                        **w,
+                                        "start": round(base_offset + w["start"], 2),
+                                        "end": round(base_offset + w["end"], 2),
+                                    }
+                                    for w in words
+                                ],
+                            }
+                        )
             else:
                 for uid, path in session.speaker_files.items():
                     if not path.exists() or path.stat().st_size <= 44:
@@ -1105,17 +725,23 @@ class RecorderService:
                     for start, duration, text, words in raw_segments:
                         if not text:
                             continue
-                        segments_out.append({
-                            "user_id": uid,
-                            "username": session.usernames.get(uid, ""),
-                            "offset_s": round(base + start, 2),
-                            "duration_s": round(duration, 2),
-                            "text": text,
-                            "words": [
-                                {**w, "start": round(base + w["start"], 2), "end": round(base + w["end"], 2)}
-                                for w in words
-                            ],
-                        })
+                        segments_out.append(
+                            {
+                                "user_id": uid,
+                                "username": session.usernames.get(uid, ""),
+                                "offset_s": round(base + start, 2),
+                                "duration_s": round(duration, 2),
+                                "text": text,
+                                "words": [
+                                    {
+                                        **w,
+                                        "start": round(base + w["start"], 2),
+                                        "end": round(base + w["end"], 2),
+                                    }
+                                    for w in words
+                                ],
+                            }
+                        )
             segments_out.sort(key=lambda s: s["offset_s"])
 
             # 1. transcript.json: structured format with per-word timestamps
@@ -1154,9 +780,11 @@ class RecorderService:
             if chunks_dir.exists() and any(chunks_dir.iterdir()):
                 try:
                     import tarfile
+
                     with tarfile.open(session_dir / "chunks.tar.gz", "w:gz") as tar:
                         tar.add(chunks_dir, arcname="chunks")
                     import shutil as _shutil
+
                     _shutil.rmtree(chunks_dir, ignore_errors=True)
                 except Exception:
                     logger.exception("Failed to archive chunks for recording #%s", session.recording_id)
@@ -1165,7 +793,9 @@ class RecorderService:
             db_segments = [
                 {
                     **seg,
-                    "words": json.dumps(seg["words"], ensure_ascii=False) if not isinstance(seg["words"], str) else seg["words"],
+                    "words": json.dumps(seg["words"], ensure_ascii=False)
+                    if not isinstance(seg["words"], str)
+                    else seg["words"],
                 }
                 for seg in segments_out
             ]
@@ -1180,7 +810,8 @@ class RecorderService:
             await asyncio.to_thread(compress_recording_audio, session_dir)
 
             await self.notify(
-                session.guild_id, "Transcript ready",
+                session.guild_id,
+                "Transcript ready",
                 f"Recording #{session.recording_id}: {len(segments_out)} lines.",
             )
             logger.info("Recording #%s transcribed: %s lines", session.recording_id, len(segments_out))
