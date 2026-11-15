@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.07.01";
+export const BOT_VERSION = "v3.07.02";
 
 export interface ChangelogBlock {
   version: string;
@@ -16,6 +16,19 @@ export interface ChangelogBlock {
 }
 
 export const CHANGELOG: ChangelogBlock[] = [
+  {
+    version: "v3.07.02",
+    commit: "4a01194",
+    date: "2026-11-15",
+    title: "Storage optimization: mono PCM recording, in-memory chunk slicing & disk safety guard",
+    points: [
+      "Storage optimization: downmixed voice recording to mono 48kHz s16le on the fly, immediately cutting WAV file sizes in half (96 KB/s vs 192 KB/s per speaker)",
+      "Zero-file chunking: eliminated writing thousands of separate WAV files into chunks/ during calls; speech activity intervals are indexed in memory with microsecond array slicing during transcription",
+      "Archive cleanup: removed chunks.tar.gz generation and automated removal of temporary chunk leftovers once transcription completes",
+      "Disk space safety guard: added configurable RECORDING_MIN_DISK_MB (default 2GB) preventing recordings on low storage and auto-stopping calls with administrator notification if disk space is exhausted",
+      "Audio decoder resilience: wav_to_whisper_array now dynamically adapts to both mono and legacy stereo WAV files",
+    ],
+  },
   {
     version: "v3.07.01",
     commit: "2abf5af",
