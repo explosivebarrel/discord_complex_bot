@@ -1,18 +1,35 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import {
+  Alert,
   Box,
   Button,
   Card,
   CardContent,
   Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControl,
+  IconButton,
+  InputLabel,
   List,
   ListItem,
   ListItemText,
+  MenuItem,
+  Select,
+  TextField,
   Typography,
 } from "@mui/material";
-import { IconMic as Mic } from "../components/icons";
-import { useDeleteRecording, useRecordingTranscript, useRecordings } from "../queries";
+import { IconMic as Mic, IconTune as Tune } from "../components/icons";
+import {
+  useDeleteRecording,
+  useRecordingTranscript,
+  useRecordings,
+  useRetranscribeRange,
+} from "../queries";
 import { useAuth } from "../useAuth";
 import { AppShell } from "../components/AppShell";
 import { CardSkeleton } from "../components/Skeletons";
@@ -56,36 +73,252 @@ function WordSpan({ word }: { word: TranscriptWord }) {
   );
 }
 
-function Transcript({ guildId, id }: { guildId: string; id: number }) {
+function RetranscribeRangeModal({
+  open,
+  onClose,
+  guildId,
+  recordingId,
+  initialStart = 0,
+  initialEnd = 10,
+  initialUserId = null,
+  speakers = [],
+}: {
+  open: boolean;
+  onClose: () => void;
+  guildId: string;
+  recordingId: number;
+  initialStart?: number;
+  initialEnd?: number;
+  initialUserId?: string | null;
+  speakers?: { user_id: string; username: string }[];
+}) {
+  const [start, setStart] = useState<string>(String(initialStart));
+  const [end, setEnd] = useState<string>(String(initialEnd));
+  const [userId, setUserId] = useState<string>(initialUserId != null ? String(initialUserId) : "all");
+  const [language, setLanguage] = useState<string>("auto");
+  const [prompt, setPrompt] = useState<string>("");
+  const [errorMsg, setErrorMsg] = useState<string>("");
+
+  const retranscribe = useRetranscribeRange(guildId);
+
+  const handleSubmit = async () => {
+    setErrorMsg("");
+    const startNum = parseFloat(start);
+    const endNum = parseFloat(end);
+    if (isNaN(startNum) || isNaN(endNum)) {
+      setErrorMsg("Please enter valid start and end numbers (in seconds).");
+      return;
+    }
+    if (endNum <= startNum) {
+      setErrorMsg("End time must be greater than start time.");
+      return;
+    }
+    if (endNum - startNum > 1800) {
+      setErrorMsg("Range cannot exceed 30 minutes (1800 seconds).");
+      return;
+    }
+
+    try {
+      await retranscribe.mutateAsync({
+        id: recordingId,
+        start_s: startNum,
+        end_s: endNum,
+        user_id: userId === "all" ? null : parseInt(userId, 10),
+        language: language === "auto" ? null : language,
+        prompt: prompt.trim() || null,
+      });
+      onClose();
+    } catch (e: any) {
+      setErrorMsg(e.message || "Retranscription failed");
+    }
+  };
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
+      <DialogTitle>Re-transcribe range</DialogTitle>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: "12px !important" }}>
+        {errorMsg && <Alert severity="error">{errorMsg}</Alert>}
+        <Box sx={{ display: "flex", gap: 2 }}>
+          <TextField
+            label="Start (seconds)"
+            type="number"
+            slotProps={{ htmlInput: { step: "any", min: 0 } }}
+            value={start}
+            onChange={(e) => setStart(e.target.value)}
+            fullWidth
+            size="small"
+          />
+          <TextField
+            label="End (seconds)"
+            type="number"
+            slotProps={{ htmlInput: { step: "any", min: 0 } }}
+            value={end}
+            onChange={(e) => setEnd(e.target.value)}
+            fullWidth
+            size="small"
+          />
+        </Box>
+        {speakers.length > 0 && (
+          <FormControl size="small" fullWidth>
+            <InputLabel id="speaker-select-label">Speaker</InputLabel>
+            <Select
+              labelId="speaker-select-label"
+              value={userId}
+              label="Speaker"
+              onChange={(e) => setUserId(e.target.value)}
+            >
+              <MenuItem value="all">All speakers</MenuItem>
+              {speakers.map((sp) => (
+                <MenuItem key={sp.user_id} value={String(sp.user_id)}>
+                  {sp.username || `User ${sp.user_id}`}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
+        <FormControl size="small" fullWidth>
+          <InputLabel id="lang-select-label">Language</InputLabel>
+          <Select
+            labelId="lang-select-label"
+            value={language}
+            label="Language"
+            onChange={(e) => setLanguage(e.target.value)}
+          >
+            <MenuItem value="auto">Auto-detect</MenuItem>
+            <MenuItem value="en">English (en)</MenuItem>
+            <MenuItem value="ru">Russian (ru)</MenuItem>
+            <MenuItem value="uk">Ukrainian (uk)</MenuItem>
+            <MenuItem value="de">German (de)</MenuItem>
+            <MenuItem value="fr">French (fr)</MenuItem>
+            <MenuItem value="es">Spanish (es)</MenuItem>
+          </Select>
+        </FormControl>
+        <TextField
+          label="Initial prompt / context (optional)"
+          placeholder="e.g. specialized terminology, names"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          fullWidth
+          size="small"
+        />
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={onClose} disabled={retranscribe.isPending}>
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          onClick={handleSubmit}
+          disabled={retranscribe.isPending}
+          startIcon={retranscribe.isPending ? <CircularProgress size={16} color="inherit" /> : undefined}
+        >
+          {retranscribe.isPending ? "Re-transcribing…" : "Re-transcribe"}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function Transcript({
+  guildId,
+  id,
+  speakers = [],
+}: {
+  guildId: string;
+  id: number;
+  speakers?: { user_id: string; username: string }[];
+}) {
   const { data, isPending, error } = useRecordingTranscript(guildId, id);
+  const [rangeModal, setRangeModal] = useState<{
+    open: boolean;
+    start: number;
+    end: number;
+    userId: string | null;
+  }>({ open: false, start: 0, end: 10, userId: null });
+
   if (isPending) return <Typography variant="body2" sx={{ color: "text.secondary", px: 2 }}>Loading…</Typography>;
   if (error) return <Typography variant="body2" sx={{ color: "error.main", px: 2 }}>{(error as Error).message}</Typography>;
-  if (data.length === 0)
+  if (!data || data.length === 0)
     return <Typography variant="body2" sx={{ color: "text.secondary", px: 2 }}>No speech was detected in this recording.</Typography>;
   return (
-    <List disablePadding sx={{ px: 2, pb: 1 }}>
-      {data.map((seg, i) => (
-        <ListItem key={i} disableGutters dense alignItems="flex-start">
-          <Typography component="span" variant="caption" sx={{ color: "text.secondary", mt: "3px", width: 72, flexShrink: 0 }}>
-            {stamp(seg.offset_s)}
-          </Typography>
-          <ListItemText
-            primary={seg.username || `user ${seg.user_id}`}
-            secondary={
-              seg.words?.length ? (
-                seg.words.map((w, j) => <WordSpan key={j} word={w} />)
-              ) : (
-                seg.text
-              )
-            }
-            slotProps={{
-              primary: { variant: "body2", sx: { fontWeight: 600, display: "inline", mr: 1 } },
-              secondary: { variant: "body2", sx: { display: "inline", color: "text.primary" } },
+    <>
+      <Box sx={{ display: "flex", justifyContent: "flex-end", px: 2, pt: 1 }}>
+        <Button
+          size="small"
+          startIcon={<Tune fontSize="small" />}
+          onClick={() => {
+            const last = data[data.length - 1];
+            setRangeModal({
+              open: true,
+              start: 0,
+              end: last ? Math.ceil(last.offset_s + last.duration_s) : 30,
+              userId: null,
+            });
+          }}
+        >
+          Re-transcribe range
+        </Button>
+      </Box>
+      <List disablePadding sx={{ px: 2, pb: 1 }}>
+        {data.map((seg, i) => (
+          <ListItem
+            key={i}
+            disableGutters
+            dense
+            alignItems="flex-start"
+            sx={{
+              "&:hover .seg-retranscribe-btn": { opacity: 1 },
             }}
-          />
-        </ListItem>
-      ))}
-    </List>
+          >
+            <Typography component="span" variant="caption" sx={{ color: "text.secondary", mt: "3px", width: 72, flexShrink: 0 }}>
+              {stamp(seg.offset_s)}
+            </Typography>
+            <ListItemText
+              primary={seg.username || `user ${seg.user_id}`}
+              secondary={
+                seg.words?.length ? (
+                  seg.words.map((w, j) => <WordSpan key={j} word={w} />)
+                ) : (
+                  seg.text
+                )
+              }
+              slotProps={{
+                primary: { variant: "body2", sx: { fontWeight: 600, display: "inline", mr: 1 } },
+                secondary: { variant: "body2", sx: { display: "inline", color: "text.primary" } },
+              }}
+            />
+            <IconButton
+              size="small"
+              className="seg-retranscribe-btn"
+              title="Re-transcribe this segment"
+              sx={{ opacity: 0, transition: "opacity 0.2s", p: 0.5, ml: 1 }}
+              onClick={() =>
+                setRangeModal({
+                  open: true,
+                  start: seg.offset_s,
+                  end: Math.round((seg.offset_s + seg.duration_s) * 100) / 100,
+                  userId: seg.user_id,
+                })
+              }
+            >
+              <Tune fontSize="small" />
+            </IconButton>
+          </ListItem>
+        ))}
+      </List>
+      {rangeModal.open && (
+        <RetranscribeRangeModal
+          open={rangeModal.open}
+          onClose={() => setRangeModal((prev) => ({ ...prev, open: false }))}
+          guildId={guildId}
+          recordingId={id}
+          initialStart={rangeModal.start}
+          initialEnd={rangeModal.end}
+          initialUserId={rangeModal.userId}
+          speakers={speakers}
+        />
+      )}
+    </>
   );
 }
 
@@ -153,7 +386,9 @@ function RecordingCard({ guildId, recording }: { guildId: string; recording: Voi
             </Button>
           </Box>
         )}
-        {open && recording.status === "done" && <Transcript guildId={guildId} id={recording.id} />}
+        {open && recording.status === "done" && (
+          <Transcript guildId={guildId} id={recording.id} speakers={recording.speakers} />
+        )}
       </CardContent>
     </Card>
   );

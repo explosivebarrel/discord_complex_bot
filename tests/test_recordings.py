@@ -664,3 +664,105 @@ async def test_recording_start_rejects_when_disk_space_too_low(db, config, monke
         await recorder.start(GUILD_ID, 999, USER_ID)
 
 
+async def test_replace_recording_segments_in_range(db) -> None:
+    row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "Test Range")
+    rid = row["id"]
+    await db.add_recording_segments(
+        rid,
+        [
+            {"user_id": 1, "username": "Alice", "offset_s": 0.0, "duration_s": 4.0, "text": "intro"},
+            {"user_id": 1, "username": "Alice", "offset_s": 5.0, "duration_s": 3.0, "text": "bad speech"},
+            {"user_id": 1, "username": "Alice", "offset_s": 12.0, "duration_s": 3.0, "text": "outro"},
+        ],
+    )
+    # Replace the middle segment in range 4.5s to 9.0s
+    await db.replace_recording_segments_in_range(
+        recording_id=rid,
+        start_s=4.5,
+        end_s=9.0,
+        new_segments=[
+            {
+                "user_id": 1,
+                "username": "Alice",
+                "offset_s": 5.2,
+                "duration_s": 2.5,
+                "text": "corrected speech",
+            }
+        ],
+    )
+    segments = await db.get_segments(rid)
+    assert len(segments) == 3
+    texts = [s["text"] for s in segments]
+    assert texts == ["intro", "corrected speech", "outro"]
+    assert segments[1]["offset_s"] == 5.2
+
+
+async def test_retranscribe_range_api_and_service(recordings_api, db, config, tmp_path: Path) -> None:
+    recorder = _service(db, config)
+    recordings_api._transport.app.state.music.recorder = recorder
+    row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "Test Retranscribe Range")
+    rid = row["id"]
+    await db.update_recording_status(rid, "done")
+    rec_dir = Path(config.recordings_dir) / str(GUILD_ID) / str(rid)
+    rec_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Validation errors
+    res_bad = await recordings_api.post(
+        f"/api/guilds/{GUILD_ID}/recordings/{rid}/retranscribe-range",
+        json={"start_s": 10.0, "end_s": 5.0},
+    )
+    assert res_bad.status_code == 400
+    assert "End time must be greater than start time" in res_bad.json()["detail"]
+
+    # 2. Missing audio files
+    res_no_audio = await recordings_api.post(
+        f"/api/guilds/{GUILD_ID}/recordings/{rid}/retranscribe-range",
+        json={"start_s": 0.0, "end_s": 5.0},
+    )
+    assert res_no_audio.status_code == 400
+    assert "No audio files found" in res_no_audio.json()["detail"]
+
+    # 3. Create dummy 1.wav file (mono 48kHz s16le, 2 seconds)
+    wav_path = rec_dir / "1.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(PCM_RATE)
+        wf.writeframes(b"\x00\x01" * (PCM_RATE * 2))
+
+    # Mock Whisper model
+    class DummySegment:
+        start = 0.5
+        end = 1.5
+        text = "range recognized text"
+        no_speech_prob = 0.0
+        words = []
+
+    class DummyModel:
+        def detect_language(self, audio):
+            return "en", 0.99, [("en", 0.99)]
+
+        def transcribe(self, *args, **kwargs):
+            return [DummySegment()], None
+
+    recorder._model = DummyModel()
+    # Execute retranscribe_range on service directly
+    res_segs = await recorder.retranscribe_range(
+        recording_id=rid,
+        guild_id=GUILD_ID,
+        start_s=0.0,
+        end_s=2.0,
+        user_id=1,
+        language="en",
+    )
+    assert len(res_segs) == 1
+    assert res_segs[0]["text"] == "range recognized text"
+    assert res_segs[0]["offset_s"] == 0.5
+
+    # Check files updated on disk
+    assert (rec_dir / "transcript.json").is_file()
+    assert (rec_dir / "transcript.txt").is_file()
+    assert "range recognized text" in (rec_dir / "transcript.txt").read_text(encoding="utf-8")
+
+
+

@@ -144,6 +144,27 @@ export function useDeleteRecording(guildId: string) {
   });
 }
 
+export function useRetranscribeRange(guildId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...body
+    }: {
+      id: number;
+      start_s: number;
+      end_s: number;
+      user_id?: number | null;
+      language?: string | null;
+      prompt?: string | null;
+    }) => api.retranscribeRecordingRange(guildId, id, body),
+    onSuccess: (data, variables) => {
+      qc.setQueryData(["recording-transcript", guildId, variables.id], data);
+      qc.invalidateQueries({ queryKey: ["recordings", guildId] });
+    },
+  });
+}
+
 
 export function useGuildSettings(guildId: string) {
   return useQuery({

@@ -38,6 +38,14 @@ class RetranscribePayload(BaseModel):
     language: str | None = None
 
 
+class RetranscribeRangePayload(BaseModel):
+    start_s: float
+    end_s: float
+    user_id: int | None = None
+    language: str | None = None
+    prompt: str | None = None
+
+
 def _recording_dir(config: Config, guild_id: int, recording_id: int) -> Path:
     return Path(config.recordings_dir) / str(guild_id) / str(recording_id)
 
@@ -199,6 +207,30 @@ async def retranscribe_recording(
             guild_id=guild_id,
             prompt=payload.prompt,
             language=payload.language,
+        )
+    except RecordingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{recording_id}/retranscribe-range")
+async def retranscribe_recording_range(
+    guild_id: int,
+    recording_id: int,
+    payload: RetranscribeRangePayload,
+    user: CurrentUser = Depends(section),
+    recorder: Any = Depends(get_recorder),
+) -> list[dict[str, Any]]:
+    if recorder is None:
+        raise HTTPException(status_code=503, detail="Recorder service is not available")
+    try:
+        return await recorder.retranscribe_range(
+            recording_id=recording_id,
+            guild_id=guild_id,
+            start_s=payload.start_s,
+            end_s=payload.end_s,
+            user_id=payload.user_id,
+            language=payload.language,
+            prompt=payload.prompt,
         )
     except RecordingError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

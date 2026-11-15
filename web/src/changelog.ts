@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.07.02";
+export const BOT_VERSION = "v3.07.03";
 
 export interface ChangelogBlock {
   version: string;
@@ -16,6 +16,18 @@ export interface ChangelogBlock {
 }
 
 export const CHANGELOG: ChangelogBlock[] = [
+  {
+    version: "v3.07.03",
+    commit: "8684405",
+    date: "2026-11-15",
+    title: "Granular range re-transcription with language selection & interactive transcript editing",
+    points: [
+      "Range re-transcription API: added POST /api/guilds/{id}/recordings/{id}/retranscribe-range supporting targeted time windows (up to 30 min), speaker isolation, and custom language/prompt overrides",
+      "Seamless transcript replacement: replace_recording_segments_in_range cleans overlapping speech slices in database and instantly re-generates transcript.json, transcript.txt, and transcript.srt",
+      "Interactive transcript UI: added 'Re-transcribe range' toolbar dialog and quick one-click segment tuning buttons on transcript lines with instant React Query cache updates",
+      "Dual audio source support: streams audio ranges directly from WAV files or Opus compressed recordings using bounded in-memory buffer slices (< 1MB)",
+    ],
+  },
   {
     version: "v3.07.02",
     commit: "4a01194",

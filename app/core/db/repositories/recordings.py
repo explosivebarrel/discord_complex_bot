@@ -94,6 +94,32 @@ class RecordingsRepoMixin(BaseRepoMixin):
                 session.add(VoiceRecordingSegment(recording_id=recording_id, words=words, **seg))
             await session.commit()
 
+    async def replace_recording_segments_in_range(
+        self,
+        recording_id: int,
+        start_s: float,
+        end_s: float,
+        new_segments: list[dict[str, Any]],
+        user_id: int | None = None,
+    ) -> None:
+        async with self.session_factory() as session:
+            cond = [
+                VoiceRecordingSegment.recording_id == recording_id,
+                VoiceRecordingSegment.offset_s < end_s,
+                (VoiceRecordingSegment.offset_s + VoiceRecordingSegment.duration_s) > start_s,
+            ]
+            if user_id is not None:
+                cond.append(VoiceRecordingSegment.user_id == user_id)
+            await session.execute(delete(VoiceRecordingSegment).where(*cond))
+
+            for seg in new_segments:
+                seg_dict = dict(seg)
+                words = seg_dict.pop("words", "[]")
+                if isinstance(words, list):
+                    words = json.dumps(words, ensure_ascii=False)
+                session.add(VoiceRecordingSegment(recording_id=recording_id, words=words, **seg_dict))
+            await session.commit()
+
     async def list_voice_recordings(
         self, guild_id: int, limit: int = 50, offset: int = 0
     ) -> list[dict[str, Any]]:

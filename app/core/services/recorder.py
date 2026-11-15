@@ -50,6 +50,7 @@ from app.core.services.recorder_utils import (
     format_transcript_txt,
     read_opus_chunk,
     read_wav_chunk,
+    transcribe_audio_with_vad,
     wav_to_whisper_array,
 )
 
@@ -388,6 +389,159 @@ class RecorderService:
         self._enqueue(session)
         return await self.db.get_recording(recording_id, guild_id)
 
+    async def retranscribe_range(
+        self,
+        recording_id: int,
+        guild_id: int,
+        start_s: float,
+        end_s: float,
+        user_id: int | None = None,
+        language: str | None = None,
+        prompt: str | None = None,
+    ) -> list[dict[str, Any]]:
+        start_s = max(0.0, float(start_s))
+        end_s = float(end_s)
+        if end_s <= start_s:
+            raise RecordingError("End time must be greater than start time.")
+        if end_s - start_s > 1800:
+            raise RecordingError("Retranscription range cannot exceed 30 minutes.")
+
+        rec = await self.db.get_recording(recording_id, guild_id)
+        if rec is None:
+            raise RecordingError("Recording not found.")
+        if rec.get("status") in ("recording", "transcribing", "queued"):
+            raise RecordingError("Cannot retranscribe a recording that is currently active or processing.")
+
+        session_dir = Path(self.config.recordings_dir) / str(guild_id) / str(recording_id)
+        if not session_dir.exists():
+            raise RecordingError("Recording audio files not found on disk.")
+
+        speaker_files: dict[int, tuple[Path, str]] = {}
+        for f in sorted(session_dir.glob("*.wav")):
+            if f.stem.isdigit():
+                uid = int(f.stem)
+                if user_id is None or user_id == uid:
+                    speaker_files[uid] = (f, "wav")
+        for f in sorted(session_dir.glob("*.opus")):
+            if f.stem.isdigit():
+                uid = int(f.stem)
+                if (user_id is None or user_id == uid) and uid not in speaker_files:
+                    speaker_files[uid] = (f, "opus")
+
+        if not speaker_files:
+            raise RecordingError("No audio files found for the requested speaker(s).")
+
+        existing_segments = await self.db.get_segments(recording_id)
+        usernames: dict[int, str] = {
+            s["user_id"]: s.get("username", "") for s in existing_segments if s.get("username")
+        }
+
+        model = await self._get_model()
+        target_lang = (language or "").strip().lower()
+        if target_lang == "auto":
+            target_lang = ""
+        initial_prompt = (prompt if prompt is not None else rec.get("prompt", "") or "").strip()
+
+        new_segments: list[dict[str, Any]] = []
+        for uid, (path, fmt) in speaker_files.items():
+            if fmt == "wav":
+                frame_offset = int(start_s * PCM_RATE)
+                frame_count = int((end_s - start_s) * PCM_RATE)
+                audio_arr = await asyncio.to_thread(read_wav_chunk, path, frame_offset, frame_count)
+            else:
+                audio_arr = await asyncio.to_thread(
+                    read_opus_chunk, path, offset_s=start_s, duration_s=(end_s - start_s)
+                )
+
+            if audio_arr is None or len(audio_arr) < WHISPER_RATE // 4:
+                continue
+
+            raw_segs = await asyncio.to_thread(
+                transcribe_audio_with_vad,
+                model,
+                audio_arr,
+                target_lang=target_lang,
+                initial_prompt=initial_prompt,
+            )
+
+            uname = usernames.get(uid) or f"user {uid}"
+            for s_rel, dur_s, text, words in raw_segs:
+                if not text:
+                    continue
+                abs_offset = round(start_s + s_rel, 2)
+                adj_words = [
+                    {
+                        **w,
+                        "start": round(start_s + w["start"], 2),
+                        "end": round(start_s + w["end"], 2),
+                    }
+                    for w in words
+                ]
+                new_segments.append(
+                    {
+                        "user_id": uid,
+                        "username": uname,
+                        "offset_s": abs_offset,
+                        "duration_s": dur_s,
+                        "text": text,
+                        "words": adj_words,
+                    }
+                )
+
+        await self.db.replace_recording_segments_in_range(
+            recording_id=recording_id,
+            start_s=start_s,
+            end_s=end_s,
+            new_segments=new_segments,
+            user_id=user_id,
+        )
+
+        all_segments = await self.db.get_segments(recording_id)
+        all_segments.sort(key=lambda s: s["offset_s"])
+
+        transcript_json_path = session_dir / "transcript.json"
+        try:
+            transcript_data = {
+                "recording_id": recording_id,
+                "guild_id": guild_id,
+                "segments": all_segments,
+            }
+            if transcript_json_path.is_file():
+                try:
+                    data = json.loads(transcript_json_path.read_text(encoding="utf-8"))
+                    data["segments"] = all_segments
+                    transcript_data = data
+                except Exception:
+                    pass
+            transcript_json_path.write_text(
+                json.dumps(transcript_data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            logger.exception("Failed to update transcript.json for recording #%s", recording_id)
+
+        all_usernames = {s["user_id"]: s.get("username", "") for s in all_segments}
+        for uid, uname in usernames.items():
+            all_usernames.setdefault(uid, uname)
+
+        try:
+            (session_dir / "transcript.txt").write_text(
+                format_transcript_txt(all_segments, all_usernames),
+                encoding="utf-8",
+            )
+        except Exception:
+            logger.exception("Failed to update transcript.txt for recording #%s", recording_id)
+
+        try:
+            (session_dir / "transcript.srt").write_text(
+                format_transcript_srt(all_segments, all_usernames),
+                encoding="utf-8",
+            )
+        except Exception:
+            logger.exception("Failed to update transcript.srt for recording #%s", recording_id)
+
+        return all_segments
+
     async def _watch(self, session: RecordingSession) -> None:
         """Auto-stop when the voice client dies (kick, channel delete, crash).
 
@@ -609,114 +763,15 @@ class RecorderService:
             else:
                 target_lang = ""
 
-            def _transcribe_section(
-                chunk: np.ndarray, lang: str | None = None
-            ) -> list[tuple[float, float, str, list[dict]]]:
-                chosen_lang = lang
-                if not chosen_lang:
-                    det_l, prob, all_probs = model.detect_language(chunk)
-                    probs = dict(all_probs[:10])
-                    # If model hallucinates exotic language (e.g. ko/ja on short english words),
-                    # prioritize en/ru if they have meaningful weight (>= 3%).
-                    if det_l not in ("en", "ru", "uk"):
-                        if probs.get("en", 0) >= 0.03:
-                            det_l = "en"
-                        elif probs.get("ru", 0) >= 0.03:
-                            det_l = "ru"
-                    chosen_lang = det_l
-
-                segs, _info = model.transcribe(
-                    chunk,
-                    language=chosen_lang,
-                    vad_filter=True,
-                    vad_parameters=dict(min_silence_duration_ms=400, speech_pad_ms=150),
-                    word_timestamps=True,
-                    condition_on_previous_text=False,
-                    repetition_penalty=1.15,
-                    initial_prompt=initial_prompt if initial_prompt else None,
-                )
-
-                out: list[tuple[float, float, str, list[dict]]] = []
-                for seg in segs:
-                    if getattr(seg, "no_speech_prob", 0.0) > 0.65:
-                        continue
-                    txt = seg.text.strip()
-                    if not txt:
-                        continue
-                    low = txt.lower()
-                    if "субтитр" in low or "dimatext" in low:
-                        continue
-
-                    dur = seg.end - seg.start
-                    words = [
-                        {
-                            "w": w.word.strip(),
-                            "start": round(w.start, 2),
-                            "end": round(w.end, 2),
-                        }
-                        for w in (seg.words or [])
-                    ]
-                    out.append((round(seg.start, 2), round(dur, 2), txt, words))
-                return out
-
             def _run(
                 audio: np.ndarray, lang: str | None = None
             ) -> list[tuple[float, float, str, list[dict]]]:
-                # If explicit language is set (e.g. from session or user config), transcribe directly.
-                if lang or target_lang:
-                    return _transcribe_section(audio, lang=lang or target_lang)
-
-                # Multilingual adaptive transcription:
-                # If audio is longer than 5s, split at natural conversational pauses (>= 0.30s)
-                # so language transitions (e.g. English intro -> Russian talk) are transcribed natively.
-                from faster_whisper.vad import VadOptions, get_speech_timestamps
-
-                try:
-                    ts = get_speech_timestamps(
-                        audio, VadOptions(min_speech_duration_ms=400, min_silence_duration_ms=400)
-                    )
-                except Exception:
-                    ts = []
-
-                if not ts or len(audio) < WHISPER_RATE * 5:
-                    return _transcribe_section(audio, lang=None)
-
-                sections = []
-                cur_start = ts[0]["start"]
-                cur_end = ts[0]["end"]
-                for b in ts[1:]:
-                    pause_s = (b["start"] - cur_end) / WHISPER_RATE
-                    if pause_s >= 0.30:
-                        sections.append((cur_start, cur_end))
-                        cur_start = b["start"]
-                        cur_end = b["end"]
-                    else:
-                        cur_end = b["end"]
-                sections.append((cur_start, cur_end))
-
-                # If only 1 section, transcribe normally
-                if len(sections) <= 1:
-                    return _transcribe_section(audio, lang=None)
-
-                out_segments = []
-                pad = int(0.15 * WHISPER_RATE)
-                for s_idx, e_idx in sections:
-                    s_pad = max(0, s_idx - pad)
-                    e_pad = min(len(audio), e_idx + pad)
-                    chunk = audio[s_pad:e_pad]
-                    sec_res = _transcribe_section(chunk, lang=None)
-                    offset_delta = s_pad / WHISPER_RATE
-                    for start_s, dur_s, text, words in sec_res:
-                        adj_words = [
-                            {
-                                **w,
-                                "start": round(offset_delta + w["start"], 2),
-                                "end": round(offset_delta + w["end"], 2),
-                            }
-                            for w in words
-                        ]
-                        out_segments.append((round(offset_delta + start_s, 2), dur_s, text, adj_words))
-                return out_segments
+                return transcribe_audio_with_vad(
+                    model,
+                    audio,
+                    target_lang=lang or target_lang,
+                    initial_prompt=initial_prompt,
+                )
 
             # Speaker language profiling: pre-detect language per speaker if target_lang is pinned
             speaker_langs: dict[int, str] = {}

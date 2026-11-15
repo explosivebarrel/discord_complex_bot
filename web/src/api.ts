@@ -722,6 +722,23 @@ export const api = {
   recordingDetails: (guildId: string, id: number) =>
     fetch(`/api/guilds/${guildId}/recordings/${id}`).then((r) => handle<VoiceRecordingInfo>(r)),
 
+  retranscribeRecordingRange: (
+    guildId: string,
+    id: number,
+    body: {
+      start_s: number;
+      end_s: number;
+      user_id?: number | null;
+      language?: string | null;
+      prompt?: string | null;
+    },
+  ) =>
+    fetch(`/api/guilds/${guildId}/recordings/${id}/retranscribe-range`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => handle<TranscriptSegment[]>(r)),
+
   deleteRecording: (guildId: string, id: number) =>
     fetch(`/api/guilds/${guildId}/recordings/${id}`, { method: "DELETE" }).then((r) =>
       handle<{ status: string }>(r),
