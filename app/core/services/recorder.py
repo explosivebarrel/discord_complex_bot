@@ -48,6 +48,8 @@ from app.core.services.recorder_utils import (
     detect_speech_language,
     format_transcript_srt,
     format_transcript_txt,
+    read_opus_chunk,
+    read_wav_chunk,
     wav_to_whisper_array,
 )
 
@@ -65,6 +67,8 @@ __all__ = [
     "detect_speech_language",
     "format_transcript_srt",
     "format_transcript_txt",
+    "read_opus_chunk",
+    "read_wav_chunk",
     "wav_to_whisper_array",
 ]
 
@@ -730,41 +734,37 @@ class RecorderService:
                     chunks = []
 
             if chunks:
-                speaker_audios: dict[int, np.ndarray] = {}
                 for chunk in chunks:
                     uid = int(chunk["user_id"])
-                    if uid not in speaker_audios:
-                        sp_path = session_dir / f"{uid}.wav"
-                        if not sp_path.is_file():
-                            sp_path = session_dir / f"{uid}.opus"
-                        if sp_path.is_file() and sp_path.stat().st_size > 44:
-                            speaker_audios[uid] = await asyncio.to_thread(audio_to_whisper_array, sp_path)
-                        else:
-                            speaker_audios[uid] = np.zeros(0, dtype=np.float32)
+                    sp_wav = session_dir / f"{uid}.wav"
+                    sp_opus = session_dir / f"{uid}.opus"
+                    old_c_path = session_dir / chunk.get("filename", "")
 
-                    sp_audio = speaker_audios[uid]
-                    c_path = session_dir / chunk.get("filename", "")
-                    if c_path.is_file() and c_path.stat().st_size > 44:
-                        audio = await asyncio.to_thread(audio_to_whisper_array, c_path)
-                    elif len(sp_audio) > 0:
-                        if "frame_offset" in chunk and "frame_count" in chunk:
-                            # Slicing from in-memory speaker array:
-                            # sp_audio is 16kHz mono (WHISPER_RATE)
-                            # frame_offset is in 48kHz (PCM_RATE)
-                            s_idx = int(chunk["frame_offset"] * WHISPER_RATE / PCM_RATE)
-                            dur = int(chunk["frame_count"] * WHISPER_RATE / PCM_RATE)
-                            audio = sp_audio[s_idx : min(len(sp_audio), s_idx + dur)]
-                        else:
-                            # Fallback: slice by time
-                            s_idx = int(chunk["offset_start"] * WHISPER_RATE)
-                            e_idx = int(chunk["offset_end"] * WHISPER_RATE)
-                            audio = sp_audio[s_idx : min(len(sp_audio), e_idx)]
+                    if old_c_path.is_file() and old_c_path.stat().st_size > 44:
+                        audio = await asyncio.to_thread(audio_to_whisper_array, old_c_path)
+                    elif sp_wav.is_file() and "frame_offset" in chunk and "frame_count" in chunk:
+                        # Stream-read ONLY this chunk's frames into a small RAM buffer (< 1 MB)
+                        audio = await asyncio.to_thread(
+                            read_wav_chunk, sp_wav, chunk["frame_offset"], chunk["frame_count"]
+                        )
+                    elif sp_opus.is_file():
+                        # Stream-read slice from Opus using FFmpeg seeking (< 1 MB)
+                        dur = float(chunk.get("duration_s", 0.0))
+                        audio = await asyncio.to_thread(
+                            read_opus_chunk, sp_opus, float(chunk.get("offset_start", 0.0)), dur
+                        )
+                    elif sp_wav.is_file():
+                        # Fallback for legacy WAV chunks without frame_offset
+                        s_f = int(float(chunk.get("offset_start", 0.0)) * PCM_RATE)
+                        dur_f = int(float(chunk.get("duration_s", 0.0)) * PCM_RATE)
+                        audio = await asyncio.to_thread(read_wav_chunk, sp_wav, s_f, dur_f)
                     else:
                         continue
 
                     if len(audio) < WHISPER_RATE // 4:  # shorter than 0.25s
                         continue
                     raw_segments = await asyncio.to_thread(_run, audio, speaker_langs.get(uid))
+                    del audio  # immediately release chunk buffer from RAM
                     base_offset = float(chunk["offset_start"])
                     uname = chunk.get("username") or session.usernames.get(uid, "")
                     for start, duration, text, words in raw_segments:

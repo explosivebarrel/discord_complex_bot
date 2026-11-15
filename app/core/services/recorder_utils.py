@@ -52,6 +52,78 @@ def audio_to_whisper_array(path: Path) -> np.ndarray:
     return audio
 
 
+def read_wav_chunk(path: Path, frame_offset: int, frame_count: int) -> np.ndarray:
+    """Read a bounded chunk directly from a WAV file without loading the whole file into RAM.
+
+    Seeks to frame_offset via wave.setpos and reads frame_count frames, resampling
+    to 16kHz float32 mono for Whisper. Peak memory is strictly bounded by the chunk buffer (< 1 MB).
+    """
+    if not path.is_file() or frame_count <= 0:
+        return np.zeros(0, dtype=np.float32)
+    with wave.open(str(path), "rb") as wf:
+        n_frames = wf.getnframes()
+        if frame_offset >= n_frames:
+            return np.zeros(0, dtype=np.float32)
+        wf.setpos(max(0, frame_offset))
+        actual_count = min(frame_count, n_frames - frame_offset)
+        raw = wf.readframes(actual_count)
+        n_channels = wf.getnchannels()
+
+    if not raw:
+        return np.zeros(0, dtype=np.float32)
+
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if n_channels == 2:
+        samples = samples.reshape(-1, 2).mean(axis=1)
+
+    target_len = int(len(samples) * WHISPER_RATE / PCM_RATE)
+    if target_len == 0:
+        return np.zeros(0, dtype=np.float32)
+    x_new = np.linspace(0, len(samples) - 1, target_len)
+    audio = np.interp(x_new, np.arange(len(samples)), samples).astype(np.float32)
+    audio = audio - float(np.mean(audio))
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-4:
+        audio = (audio / peak * 0.90).astype(np.float32)
+    return audio
+
+
+def read_opus_chunk(path: Path, offset_s: float, duration_s: float) -> np.ndarray:
+    """Stream-decode a bounded time slice from an Opus file using FFmpeg seeking."""
+    if not path.is_file() or duration_s <= 0:
+        return np.zeros(0, dtype=np.float32)
+    if not shutil.which("ffmpeg"):
+        raise RecordingError("ffmpeg is required to decode opus audio")
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-threads",
+        "1",
+        "-ss",
+        str(max(0.0, offset_s)),
+        "-t",
+        str(duration_s),
+        "-i",
+        str(path),
+        "-f",
+        "f32le",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if res.returncode != 0 or not res.stdout:
+        return np.zeros(0, dtype=np.float32)
+    audio = np.frombuffer(res.stdout, dtype=np.float32).copy()
+    audio = audio - float(np.mean(audio))
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-4:
+        audio = (audio / peak * 0.90).astype(np.float32)
+    return audio
+
+
 def wav_to_whisper_array(path: Path) -> np.ndarray:
     """Load a per-speaker wav (48kHz mono or stereo s16le) as mono 16kHz float32."""
     with wave.open(str(path), "rb") as wf:
