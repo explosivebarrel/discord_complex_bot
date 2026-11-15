@@ -189,7 +189,8 @@ def test_speaker_sink_writes_per_user_wav_and_skips_bots(tmp_path: Path) -> None
     files = sorted(tmp_path.glob("*.wav"))
     assert [f.name for f in files] == ["1.wav", "2.wav"]
     with wave.open(str(tmp_path / "1.wav"), "rb") as wf:
-        assert wf.getnchannels() == 2 and wf.getframerate() == PCM_RATE
+        # Voice is recorded as mono (1 channel) to cut disk usage in half
+        assert wf.getnchannels() == 1 and wf.getframerate() == PCM_RATE
         assert wf.getnframes() == 170
     assert sink._users == {1: "u1", 2: "u2"}
     # The bot never enters the roster or the offsets.
@@ -637,4 +638,29 @@ def test_clean_token_strips_control_characters_and_quotes() -> None:
     assert "\n" not in cleaned
     assert '"' not in cleaned
     assert "'" not in cleaned
+
+
+async def test_wav_to_whisper_array_handles_mono_wav(tmp_path: Path) -> None:
+    path = tmp_path / "mono.wav"
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(PCM_RATE)
+        wf.writeframes(b"\x00\x01" * PCM_RATE)  # 1 second of mono s16le
+    audio = wav_to_whisper_array(path)
+    assert audio.dtype.name == "float32"
+    assert len(audio) == pytest.approx(16000, rel=0.01)
+
+
+async def test_recording_start_rejects_when_disk_space_too_low(db, config, monkeypatch) -> None:
+    import shutil
+    from unittest.mock import MagicMock
+
+    recorder = _service(db, config)
+    fake_usage = MagicMock(total=100 * 1024 * 1024 * 1024, free=50 * 1024 * 1024)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: fake_usage)
+
+    with pytest.raises(RecordingError, match="Insufficient disk space"):
+        await recorder.start(GUILD_ID, 999, USER_ID)
+
 

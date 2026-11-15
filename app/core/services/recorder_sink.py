@@ -7,6 +7,8 @@ import wave
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from app.core.services.recorder_utils import PCM_RATE
 
 logger = logging.getLogger(__name__)
@@ -134,8 +136,6 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         if voice_recv is not None:
             super().__init__()
         self._dir = session_dir
-        self._chunks_dir = session_dir / "chunks"
-        self._chunks_dir.mkdir(parents=True, exist_ok=True)
         self._dump_dave = dump_dave
         self._record_bots = record_bots
         self._gap_threshold = gap_threshold
@@ -145,14 +145,16 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         self._users: dict[int, str] = {}
         self._first_offset: dict[int, float] = {}
 
-        # Chunk tracking per user:
-        self._active_chunks: dict[int, wave.Wave_write | None] = {}
+        # Chunk tracking per user (in-memory, avoids duplicating audio files on disk)
+        self._frame_count: dict[int, int] = {}
         self._chunk_idx: dict[int, int] = {}
-        self._chunk_start: dict[int, float] = {}
+        self._chunk_start_time: dict[int, float] = {}
+        self._chunk_start_frame: dict[int, int] = {}
+        self._in_chunk: dict[int, bool] = {}
         self._last_time: dict[int, float] = {}
         self._chunks_meta: list[dict[str, Any]] = []
 
-        # Master concatenated wave files per user (for backward compatibility)
+        # Master concatenated wave files per user (mono 48kHz s16le)
         self._files: dict[int, wave.Wave_write] = {}
         self._dumps: dict[tuple[int, str], Any] = {}
 
@@ -203,75 +205,89 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
             self._users[uid] = name
             self._first_offset[uid] = now
             wf = wave.open(str(self._dir / f"{uid}.wav"), "wb")
-            wf.setnchannels(2)
+            wf.setnchannels(1)  # Mono 48kHz s16le saves 50% storage
             wf.setsampwidth(2)
             wf.setframerate(PCM_RATE)
             self._files[uid] = wf
+            self._frame_count[uid] = 0
             self._chunk_idx[uid] = 0
-            self._active_chunks[uid] = None
+            self._in_chunk[uid] = False
             self._last_time[uid] = now
 
-        last_t = self._last_time.get(uid, now)
-        active_chunk = self._active_chunks.get(uid)
-        if active_chunk is None or (now - last_t) > self._gap_threshold:
-            if active_chunk is not None:
-                try:
-                    active_chunk.close()
-                except Exception:
-                    pass
-                start_t = self._chunk_start.get(uid, last_t)
-                self._chunks_meta.append(
-                    {
-                        "user_id": uid,
-                        "username": name,
-                        "chunk_index": self._chunk_idx[uid],
-                        "offset_start": round(start_t, 3),
-                        "offset_end": round(last_t + 0.02, 3),
-                        "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
-                        "filename": f"chunks/{uid}_{self._chunk_idx[uid]}.wav",
-                    }
-                )
-                self._chunk_idx[uid] += 1
+        pcm_raw = data.pcm if data is not None else None
+        if not pcm_raw:
+            return
 
-            idx = self._chunk_idx[uid]
-            chunk_path = self._chunks_dir / f"{uid}_{idx}.wav"
-            cwf = wave.open(str(chunk_path), "wb")
-            cwf.setnchannels(2)
-            cwf.setsampwidth(2)
-            cwf.setframerate(PCM_RATE)
-            self._active_chunks[uid] = cwf
-            self._chunk_start[uid] = now
+        # Downmix stereo to mono: Discord sends 48kHz stereo s16le (duplicate L/R channels)
+        if len(pcm_raw) % 4 == 0:
+            pcm_mono = np.frombuffer(pcm_raw, dtype=np.int16)[::2].tobytes()
+        else:
+            pcm_mono = pcm_raw
+
+        frames_count = len(pcm_mono) // 2
+        if frames_count <= 0:
+            return
+
+        last_t = self._last_time.get(uid, now)
+        in_chunk = self._in_chunk.get(uid, False)
+        if in_chunk and (now - last_t) > self._gap_threshold:
+            start_t = self._chunk_start_time.get(uid, last_t)
+            start_f = self._chunk_start_frame.get(uid, 0)
+            cur_f = self._frame_count.get(uid, 0)
+            dur_f = max(1, cur_f - start_f)
+            idx = self._chunk_idx.get(uid, 0)
+            self._chunks_meta.append(
+                {
+                    "user_id": uid,
+                    "username": name,
+                    "chunk_index": idx,
+                    "offset_start": round(start_t, 3),
+                    "offset_end": round(last_t + 0.02, 3),
+                    "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
+                    "frame_offset": start_f,
+                    "frame_count": dur_f,
+                    "filename": f"chunks/{uid}_{idx}.wav",
+                }
+            )
+            self._chunk_idx[uid] = idx + 1
+            in_chunk = False
+
+        if not in_chunk:
+            self._in_chunk[uid] = True
+            self._chunk_start_time[uid] = now
+            self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
 
         try:
-            if data.pcm:
-                self._active_chunks[uid].writeframes(data.pcm)
-                self._files[uid].writeframes(data.pcm)
-                self._frames += 1
-                self._last_time[uid] = now
+            self._files[uid].writeframes(pcm_mono)
+            self._frame_count[uid] = self._frame_count.get(uid, 0) + frames_count
+            self._frames += frames_count
+            self._last_time[uid] = now
         except Exception:
             logger.exception("Failed to write voice frames for user %s", uid)
 
     def cleanup(self) -> None:
-        for uid, cwf in list(self._active_chunks.items()):
-            if cwf is not None:
-                try:
-                    cwf.close()
-                except Exception:
-                    pass
-                last_t = self._last_time.get(uid, self._chunk_start.get(uid, 0.0))
-                start_t = self._chunk_start.get(uid, last_t)
+        for uid in list(self._files.keys()):
+            if self._in_chunk.get(uid, False):
+                start_t = self._chunk_start_time.get(uid, 0.0)
+                last_t = self._last_time.get(uid, start_t)
+                start_f = self._chunk_start_frame.get(uid, 0)
+                cur_f = self._frame_count.get(uid, 0)
+                dur_f = max(1, cur_f - start_f)
+                idx = self._chunk_idx.get(uid, 0)
                 self._chunks_meta.append(
                     {
                         "user_id": uid,
                         "username": self._users.get(uid, f"user {uid}"),
-                        "chunk_index": self._chunk_idx.get(uid, 0),
+                        "chunk_index": idx,
                         "offset_start": round(start_t, 3),
                         "offset_end": round(last_t + 0.02, 3),
                         "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
-                        "filename": f"chunks/{uid}_{self._chunk_idx.get(uid, 0)}.wav",
+                        "frame_offset": start_f,
+                        "frame_count": dur_f,
+                        "filename": f"chunks/{uid}_{idx}.wav",
                     }
                 )
-        self._active_chunks.clear()
+                self._in_chunk[uid] = False
 
         if self._chunks_meta:
             try:

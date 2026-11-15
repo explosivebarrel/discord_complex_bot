@@ -58,6 +58,7 @@ class Config:
     # Number of days to keep heavy raw .wav files before purging them (keeps .opus intact)
     wav_retention_days: int = 7
     recording_max_hours: int = 6
+    recording_min_disk_mb: int = 2048
     # Optional web analytics (e.g. Umami)
     analytics_url: str = ""
     analytics_website_id: str = ""
@@ -114,6 +115,7 @@ def load_config() -> Config:
         record_debug=os.getenv("RECORD_DEBUG", "").strip().lower() in ("1", "true", "yes"),
         wav_retention_days=int(os.getenv("WAV_RETENTION_DAYS", "7").strip()),
         recording_max_hours=int(os.getenv("RECORDING_MAX_HOURS", "6").strip()),
+        recording_min_disk_mb=int(os.getenv("RECORDING_MIN_DISK_MB", "2048").strip()),
         analytics_url=os.getenv("ANALYTICS_URL", "").strip(),
         analytics_website_id=os.getenv("ANALYTICS_WEBSITE_ID", "").strip(),
     )

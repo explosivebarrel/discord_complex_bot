@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -177,6 +178,23 @@ class RecorderService:
     ) -> dict:
         if self.is_recording(guild_id):
             raise RecordingError("A recording is already running in this server.")
+
+        # Guard against recording when host storage is critically low
+        min_free_mb = max(100, getattr(self.config, "recording_min_disk_mb", 2048))
+        try:
+            rec_root = Path(self.config.recordings_dir)
+            rec_root.mkdir(parents=True, exist_ok=True)
+            free_mb = shutil.disk_usage(rec_root).free // (1024 * 1024)
+            if free_mb < min_free_mb:
+                raise RecordingError(
+                    f"Insufficient disk space to start recording: {free_mb} MB available "
+                    f"(minimum {min_free_mb} MB required)."
+                )
+        except RecordingError:
+            raise
+        except Exception:
+            logger.exception("Failed to check disk usage before recording start")
+
         # voice receive decodes opus locally (the music path leaves it to
         # Lavalink), so the shared libopus must be loaded once per process.
         # discord.py 2.7's load_opus demands an explicit library name.
@@ -440,6 +458,31 @@ class RecorderService:
                 )
                 return
 
+            # Disk space safety guard: auto-stop if free storage drops below threshold
+            min_free_mb = max(100, getattr(self.config, "recording_min_disk_mb", 2048))
+            try:
+                rec_dir = Path(self.config.recordings_dir)
+                free_mb = shutil.disk_usage(rec_dir).free // (1024 * 1024)
+                if free_mb < min_free_mb:
+                    logger.warning(
+                        "Recording #%s: free disk space critically low (%d MB < %d MB); auto-stopping",
+                        session.recording_id,
+                        free_mb,
+                        min_free_mb,
+                    )
+                    try:
+                        await self.stop(session.guild_id)
+                    except RecordingError:
+                        pass
+                    await self.notify(
+                        session.guild_id,
+                        "Recording auto-stopped",
+                        f"Critically low disk space ({free_mb} MB). Recording stopped to protect storage.",
+                    )
+                    return
+            except Exception:
+                logger.exception("Failed to check disk usage for recording #%s", session.recording_id)
+
     async def purge_stale_wavs(self) -> int:
         """Purge raw .wav files older than wav_retention_days where .opus exists.
 
@@ -687,14 +730,40 @@ class RecorderService:
                     chunks = []
 
             if chunks:
+                speaker_audios: dict[int, np.ndarray] = {}
                 for chunk in chunks:
-                    c_path = session_dir / chunk["filename"]
-                    if not c_path.is_file() or c_path.stat().st_size <= 44:
+                    uid = int(chunk["user_id"])
+                    if uid not in speaker_audios:
+                        sp_path = session_dir / f"{uid}.wav"
+                        if not sp_path.is_file():
+                            sp_path = session_dir / f"{uid}.opus"
+                        if sp_path.is_file() and sp_path.stat().st_size > 44:
+                            speaker_audios[uid] = await asyncio.to_thread(audio_to_whisper_array, sp_path)
+                        else:
+                            speaker_audios[uid] = np.zeros(0, dtype=np.float32)
+
+                    sp_audio = speaker_audios[uid]
+                    c_path = session_dir / chunk.get("filename", "")
+                    if c_path.is_file() and c_path.stat().st_size > 44:
+                        audio = await asyncio.to_thread(audio_to_whisper_array, c_path)
+                    elif len(sp_audio) > 0:
+                        if "frame_offset" in chunk and "frame_count" in chunk:
+                            # Slicing from in-memory speaker array:
+                            # sp_audio is 16kHz mono (WHISPER_RATE)
+                            # frame_offset is in 48kHz (PCM_RATE)
+                            s_idx = int(chunk["frame_offset"] * WHISPER_RATE / PCM_RATE)
+                            dur = int(chunk["frame_count"] * WHISPER_RATE / PCM_RATE)
+                            audio = sp_audio[s_idx : min(len(sp_audio), s_idx + dur)]
+                        else:
+                            # Fallback: slice by time
+                            s_idx = int(chunk["offset_start"] * WHISPER_RATE)
+                            e_idx = int(chunk["offset_end"] * WHISPER_RATE)
+                            audio = sp_audio[s_idx : min(len(sp_audio), e_idx)]
+                    else:
                         continue
-                    audio = await asyncio.to_thread(audio_to_whisper_array, c_path)
+
                     if len(audio) < WHISPER_RATE // 4:  # shorter than 0.25s
                         continue
-                    uid = int(chunk["user_id"])
                     raw_segments = await asyncio.to_thread(_run, audio, speaker_langs.get(uid))
                     base_offset = float(chunk["offset_start"])
                     uname = chunk.get("username") or session.usernames.get(uid, "")
@@ -781,18 +850,13 @@ class RecorderService:
             except Exception:
                 logger.exception("Failed to write transcript.srt for recording #%s", session.recording_id)
 
-            # Archive chunks into chunks.tar.gz to save disk space and file descriptors
-            if chunks_dir.exists() and any(chunks_dir.iterdir()):
-                try:
-                    import tarfile
-
-                    with tarfile.open(session_dir / "chunks.tar.gz", "w:gz") as tar:
-                        tar.add(chunks_dir, arcname="chunks")
-                    import shutil as _shutil
-
-                    _shutil.rmtree(chunks_dir, ignore_errors=True)
-                except Exception:
-                    logger.exception("Failed to archive chunks for recording #%s", session.recording_id)
+            # Remove temporary chunk directories/archives to free up disk space
+            if chunks_dir.exists():
+                shutil.rmtree(chunks_dir, ignore_errors=True)
+            chunks_tar = session_dir / "chunks.tar.gz"
+            if chunks_tar.is_file():
+                with contextlib.suppress(OSError):
+                    chunks_tar.unlink(missing_ok=True)
 
             # Backwards compatibility: keep database write
             db_segments = [

@@ -53,12 +53,15 @@ def audio_to_whisper_array(path: Path) -> np.ndarray:
 
 
 def wav_to_whisper_array(path: Path) -> np.ndarray:
-    """Load a per-speaker wav (48kHz stereo s16le) as mono 16kHz float32."""
+    """Load a per-speaker wav (48kHz mono or stereo s16le) as mono 16kHz float32."""
     with wave.open(str(path), "rb") as wf:
+        n_channels = wf.getnchannels()
         raw = wf.readframes(wf.getnframes())
     samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    # Stereo -> mono, then linear resampling 48k -> 16k (exactly 1/3).
-    samples = samples.reshape(-1, 2).mean(axis=1)
+    # Stereo -> mono if 2 channels; if already mono, samples is already 1D.
+    if n_channels == 2:
+        samples = samples.reshape(-1, 2).mean(axis=1)
+    # Linear resampling 48k -> 16k (exactly 1/3).
     target_len = int(len(samples) * WHISPER_RATE / PCM_RATE)
     if target_len == 0:
         return np.zeros(0, dtype=np.float32)
