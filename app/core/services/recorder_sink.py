@@ -136,6 +136,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         if voice_recv is not None:
             super().__init__()
         self._dir = session_dir
+        self._dir.mkdir(parents=True, exist_ok=True)
         self._dump_dave = dump_dave
         self._record_bots = record_bots
         self._gap_threshold = gap_threshold
@@ -266,6 +267,9 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
             logger.exception("Failed to write voice frames for user %s", uid)
 
     def cleanup(self) -> None:
+        if getattr(self, "_cleaned", False):
+            return
+        self._cleaned = True
         for uid in list(self._files.keys()):
             if self._in_chunk.get(uid, False):
                 start_t = self._chunk_start_time.get(uid, 0.0)
