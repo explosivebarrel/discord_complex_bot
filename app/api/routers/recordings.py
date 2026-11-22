@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from app.api.deps import CurrentUser, get_config, get_db, get_recorder, require_section_access
+from app.api.deps import CurrentUser, get_bot, get_config, get_db, get_recorder, require_section_access
 from app.core.db import Database
 from app.core.services.recorder import RecordingError, format_transcript_srt, format_transcript_txt
 
@@ -70,10 +70,29 @@ async def list_recordings(
     guild_id: int,
     limit: int = 50,
     offset: int = 0,
+    status: str | None = None,
+    started_after: str | None = None,
+    started_before: str | None = None,
+    min_duration_s: float | None = None,
+    max_duration_s: float | None = None,
+    participant: int | None = None,
+    search: str | None = None,
     user: CurrentUser = Depends(section),
     db: Database = Depends(get_db),
-) -> list[dict[str, Any]]:
-    return await db.list_voice_recordings(guild_id, limit=limit, offset=offset)
+) -> dict[str, Any]:
+    recordings, total = await db.list_voice_recordings(
+        guild_id,
+        limit=limit,
+        offset=offset,
+        status=status or None,
+        started_after=started_after or None,
+        started_before=started_before or None,
+        min_duration_s=min_duration_s,
+        max_duration_s=max_duration_s,
+        participant=participant,
+        search=search or None,
+    )
+    return {"recordings": recordings, "total": total}
 
 
 @router.post("/start")
@@ -112,6 +131,22 @@ async def stop_recording(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.get("/my-channel")
+async def my_voice_channel(
+    guild_id: int,
+    user: CurrentUser = Depends(section),
+    bot: Any = Depends(get_bot),
+) -> dict[str, Any] | None:
+    """The viewer's current voice channel — the default REC target."""
+    guild = bot.get_guild(guild_id) if bot else None
+    member = guild.get_member(user.discord_id) if guild else None
+    voice = getattr(member, "voice", None)
+    channel = getattr(voice, "channel", None) if voice is not None else None
+    if channel is None:
+        return None
+    return {"channel_id": str(channel.id), "channel_name": channel.name}
+
+
 @router.get("/active")
 async def active_recording(
     guild_id: int,
@@ -120,18 +155,7 @@ async def active_recording(
 ) -> dict[str, Any] | None:
     if recorder is None:
         return None
-    session = recorder.session(guild_id)
-    if session is None:
-        return None
-    return {
-        "recording_id": session.recording_id,
-        "guild_id": session.guild_id,
-        "channel_id": session.channel_id,
-        "started_by": session.started_by,
-        "prompt": getattr(session, "prompt", ""),
-        "language": getattr(session, "language", ""),
-        "speakers": list(session.usernames.keys()) if getattr(session, "usernames", None) else [],
-    }
+    return recorder.active_payload(guild_id)
 
 
 @router.get("/{recording_id}")
@@ -234,6 +258,128 @@ async def retranscribe_recording_range(
         )
     except RecordingError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/{recording_id}/draft")
+async def recording_draft_catchup(
+    guild_id: int,
+    recording_id: int,
+    since_seq: int = 0,
+    user: CurrentUser = Depends(section),
+    recorder: Any = Depends(get_recorder),
+) -> dict[str, Any]:
+    """Replay buffered live-draft segments since a sequence number."""
+    if recorder is None:
+        return {"segments": [], "last_seq": 0}
+    session = recorder.session(guild_id)
+    if session is None or session.recording_id != recording_id:
+        return {"segments": [], "last_seq": 0}
+    return await recorder.draft_catchup(recording_id, since_seq)
+
+
+@router.get("/{recording_id}/peaks")
+async def recording_peaks(
+    guild_id: int,
+    recording_id: int,
+    user_id: str = "mixed",
+    buckets: int = 400,
+    user: CurrentUser = Depends(section),
+    db: Database = Depends(get_db),
+    config: Config = Depends(get_config),
+) -> dict[str, Any]:
+    """Downsampled amplitude peaks (0..1) for waveform rendering, cached on disk."""
+    recording = await db.get_recording(recording_id, guild_id)
+    if recording is None:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    buckets = max(50, min(buckets, 4000))
+    directory = _recording_dir(config, guild_id, recording_id)
+    cache = directory / f"peaks_{user_id}_{buckets}.json"
+    if cache.is_file():
+        try:
+            return {"peaks": json.loads(cache.read_text(encoding="utf-8")), "cached": True}
+        except Exception:
+            pass
+
+    import numpy as np
+
+    from app.core.services.recorder_utils import read_opus_chunk, read_wav_chunk
+
+    # Determine total duration: prefer stored duration, else max wav frames.
+    total_s = float(recording.get("duration_s") or 0.0)
+    if total_s <= 0:
+        total_s = 1.0
+
+    source: Path | None = None
+    use_opus = False
+    if user_id == "mixed":
+        for candidate in (directory / "mixed.opus", directory / "mixed.wav"):
+            if candidate.is_file():
+                source = candidate
+                use_opus = candidate.suffix == ".opus"
+                break
+    if source is None:
+        candidates = (
+            [directory / f"{user_id}.opus", directory / f"{user_id}.wav"] if user_id != "mixed" else []
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                source = candidate
+                use_opus = candidate.suffix == ".opus"
+                break
+    if source is None:
+        # Fall back to the first per-speaker file on disk.
+        for candidate in sorted(directory.glob("*.opus")) + sorted(directory.glob("*.wav")):
+            if candidate.stem != "mixed":
+                source = candidate
+                use_opus = candidate.suffix == ".opus"
+                break
+    if source is None:
+        raise HTTPException(status_code=404, detail="Audio not found")
+
+    reader = read_opus_chunk if use_opus else read_wav_chunk
+    if use_opus:
+        window_s = total_s / buckets
+        peaks = []
+        for i in range(buckets):
+            audio = reader(source, i * window_s, window_s)
+            peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+            peaks.append(round(min(peak, 1.0), 3))
+    else:
+        # WAV: single pass over frames, bucket by frame ranges (bounded RAM).
+        import wave as _wave
+
+        frames_total = 0
+        n_channels = 1
+        try:
+            with _wave.open(str(source), "rb") as wf:
+                frames_total = wf.getnframes()
+                n_channels = wf.getnframes() and wf.getnchannels()
+        except Exception:
+            pass
+        if frames_total <= 0:
+            raise HTTPException(status_code=404, detail="Audio not found")
+        frames_per_bucket = max(1, frames_total // buckets)
+        peaks = []
+        with _wave.open(str(source), "rb") as wf:
+            for i in range(buckets):
+                off = i * frames_per_bucket
+                count = min(frames_per_bucket, frames_total - off)
+                if count <= 0:
+                    peaks.append(0.0)
+                    continue
+                wf.setpos(off)
+                raw = wf.readframes(count)
+                samples = np.frombuffer(raw[: (len(raw) // 2) * 2], dtype=np.int16).astype(np.float32)
+                if n_channels == 2:
+                    samples = samples.reshape(-1, 2).mean(axis=1)
+                peak = float(np.max(np.abs(samples)) / 32768.0) if len(samples) else 0.0
+                peaks.append(round(min(peak, 1.0), 3))
+
+    try:
+        cache.write_text(json.dumps(peaks), encoding="utf-8")
+    except Exception:
+        pass
+    return {"peaks": peaks, "cached": False}
 
 
 @router.get("/{recording_id}/transcript")

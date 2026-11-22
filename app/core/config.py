@@ -48,6 +48,8 @@ class Config:
     transcribe_model: str = "small"
     transcribe_language: str = ""
     transcribe_threads: int = 2
+    # Lightweight model for the live draft transcription (tiny = fastest).
+    transcribe_live_model: str = "tiny"
     # Optional dedicated bot for recordings: recordings then run as a
     # second user and can run while the main bot plays music. Empty =
     # exclusive mode (recording and music share the one voice connection).
@@ -109,6 +111,7 @@ def load_config() -> Config:
         internal_base_url=os.getenv("INTERNAL_BASE_URL", base_url_value).strip(),
         bot_name=os.getenv("BOT_NAME", "discord_complex_bot").strip(),
         transcribe_model=os.getenv("TRANSCRIBE_MODEL", "small").strip(),
+        transcribe_live_model=os.getenv("TRANSCRIBE_LIVE_MODEL", "tiny").strip(),
         transcribe_language=os.getenv("TRANSCRIBE_LANGUAGE", "").strip(),
         transcribe_threads=int(os.getenv("TRANSCRIBE_THREADS", "2").strip()),
         recorder_bot_token=_clean_token(os.getenv("RECORDER_BOT_TOKEN")),

@@ -19,6 +19,7 @@ import json
 import logging
 import shutil
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,7 @@ class RecordingSession:
     vc: object = None  # voice_recv.VoiceRecvClient at runtime
     sink: object = None  # SpeakerSink at runtime
     watch_task: asyncio.Task | None = None
+    draft_task: asyncio.Task | None = None
     # Populated on stop, before the transcription runs.
     speaker_files: dict[int, Path] = field(default_factory=dict)
     usernames: dict[int, str] = field(default_factory=dict)
@@ -93,6 +95,15 @@ class RecordingSession:
     language: str = ""
     chunks: list[dict[str, Any]] = field(default_factory=list)
     started_at: float = field(default_factory=time.monotonic)
+    # Wall-clock epoch at start — the panel timer derives HH:MM:SS.sss from it.
+    started_at_wall: float = field(default_factory=time.time)
+    # Live draft transcription: monotonic sequence, in-memory buffer for the
+    # WS catch-up, currently-speaking user ids, count of draft subscribers.
+    draft_seq: int = 0
+    draft_buffer: deque = field(default_factory=lambda: deque(maxlen=1000))
+    draft_chunk_cursor: int = 0
+    speaking: set[int] = field(default_factory=set)
+    duration_s: float = 0.0
 
 
 class RecorderService:
@@ -117,6 +128,12 @@ class RecorderService:
         self._client_task: asyncio.Task | None = None
         self._model = None
         self._model_lock = asyncio.Lock()
+        # Live draft transcription: lightweight model singleton and the
+        # number of panel viewers subscribed per guild (0 = pipeline off).
+        self._live_model = None
+        self._live_model_lock = asyncio.Lock()
+        self.draft_subscribers: dict[int, int] = {}
+        self._draft_tasks: dict[int, asyncio.Task] = {}
 
     # --- status ---
 
@@ -279,6 +296,8 @@ class RecorderService:
         )
         self.sessions[guild_id] = session
         session.watch_task = asyncio.create_task(self._watch(session), name=f"recording-watch-{guild_id}")
+        self._register_speaking_listeners(session)
+        await self._broadcast_recording_state(guild_id)
         await self.db.audit(
             "record.start",
             guild_id=guild_id,
@@ -296,6 +315,12 @@ class RecorderService:
         self.sessions.pop(guild_id, None)
         if session.watch_task is not None:
             session.watch_task.cancel()
+        if session.draft_task is not None:
+            session.draft_task.cancel()
+        draft_task = self._draft_tasks.pop(guild_id, None)
+        if draft_task is not None:
+            draft_task.cancel()
+        self.draft_subscribers.pop(guild_id, None)
         vc, sink = session.vc, session.sink
         session.vc = None
         try:
@@ -310,6 +335,10 @@ class RecorderService:
         session.usernames = dict(sink._users)
         session.first_offsets = dict(sink._first_offset)
         session.chunks = list(getattr(sink, "_chunks_meta", []))
+        # Recording duration: the latest per-user activity timestamp the
+        # sink tracked (recording-relative seconds).
+        duration_s = max(getattr(sink, "_last_time", {}).values(), default=0.0)
+        session.duration_s = round(duration_s, 2)
 
         total_bytes = sum(p.stat().st_size for p in session.speaker_files.values() if p.exists())
         if total_bytes <= 44:  # a bare wav header = nothing was captured
@@ -318,10 +347,14 @@ class RecorderService:
                 "failed",
                 error="No speech was captured (nobody talked or the voice stream was silent).",
             )
+            await self.db.update_recording_duration(session.recording_id, session.duration_s)
+            await self._broadcast_recording_state(guild_id)
             await self.notify(guild_id, "Recording failed", "No speech was captured.")
             return await self.db.get_recording(session.recording_id, guild_id)
 
+        await self._broadcast_recording_state(guild_id)  # ended -> state None
         await self.db.update_recording_status(session.recording_id, "queued")
+        await self.db.update_recording_duration(session.recording_id, session.duration_s)
         await self.db.audit(
             "record.stop",
             guild_id=guild_id,
@@ -541,6 +574,232 @@ class RecorderService:
             logger.exception("Failed to update transcript.srt for recording #%s", recording_id)
 
         return all_segments
+
+    # --- live panel state (payload + ws broadcasts) ---
+
+    def _session_size_bytes(self, session: RecordingSession) -> int:
+        """Total size of the session dir (wavs + artifacts), for the dock."""
+        try:
+            session_dir = (
+                Path(self.config.recordings_dir) / str(session.guild_id) / str(session.recording_id)
+            )
+            return sum(f.stat().st_size for f in session_dir.rglob("*") if f.is_file())
+        except Exception:
+            return 0
+
+    def _participant_entries(self, session: RecordingSession) -> list[dict[str, Any]]:
+        """Current participants with avatar urls, for the graph and lists."""
+        guild = getattr(self.bot, "get_guild", lambda _gid: None)(session.guild_id)
+        users = getattr(session.sink, "_users", {}) if session.sink is not None else {}
+        entries = []
+        for uid, name in users.items():
+            avatar = None
+            member = guild.get_member(uid) if guild else None
+            if member is not None:
+                avatar = member.display_avatar.url
+            entries.append({"user_id": uid, "username": name, "avatar_url": avatar})
+        return entries
+
+    def active_payload(self, guild_id: int) -> dict[str, Any] | None:
+        """Everything the Recorder page live view needs in one snapshot."""
+        session = self.session(guild_id)
+        if session is None:
+            return None
+        channel = self.bot.get_channel(session.channel_id) if self.bot else None
+        return {
+            "recording_id": session.recording_id,
+            "guild_id": session.guild_id,
+            "channel_id": session.channel_id,
+            "channel_name": channel.name if channel is not None else "",
+            "started_by": session.started_by,
+            "started_at": (
+                time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(session.started_at_wall)) + "Z"
+            ),
+            "elapsed_s": round(time.time() - session.started_at_wall, 2),
+            "prompt": session.prompt,
+            "language": session.language,
+            "participants": self._participant_entries(session),
+            "speaking": sorted(session.speaking),
+            "draft_seq": session.draft_seq,
+            "size_bytes": self._session_size_bytes(session),
+        }
+
+    async def _broadcast_recording_state(self, guild_id: int) -> None:
+        if self.hub is None:
+            return
+        try:
+            await self.hub.broadcast(
+                {"type": "recording_state", "state": self.active_payload(guild_id)},
+                guild_id=guild_id,
+            )
+        except Exception:
+            logger.exception("Recording state broadcast failed")
+
+    def _register_speaking_listeners(self, session: RecordingSession) -> None:
+        """Voice_recv dispatches per-user speaking events on the event loop —
+        broadcast them so the panel can highlight the current speaker."""
+
+        async def _on_speaking_start(member, ssrc) -> None:
+            uid = getattr(member, "id", None)
+            if uid is None:
+                return
+            session.speaking.add(uid)
+            name = getattr(member, "display_name", None) or f"user {uid}"
+            session.sink._users.setdefault(uid, name)
+            await self._broadcast_speaking(session.guild_id, uid, name, True)
+
+        async def _on_speaking_stop(member, ssrc) -> None:
+            uid = getattr(member, "id", None)
+            if uid is None:
+                return
+            session.speaking.discard(uid)
+            name = getattr(member, "display_name", None) or f"user {uid}"
+            await self._broadcast_speaking(session.guild_id, uid, name, False)
+
+        vc = session.vc
+        try:
+            vc.add_listener(_on_speaking_start, name="on_voice_member_speaking_start")
+            vc.add_listener(_on_speaking_stop, name="on_voice_member_speaking_stop")
+        except Exception:
+            logger.exception("Failed to register speaking listeners")
+
+    async def _broadcast_speaking(self, guild_id: int, user_id: int, username: str, speaking: bool) -> None:
+        if self.hub is None:
+            return
+        try:
+            await self.hub.broadcast(
+                {
+                    "type": "recording_speaking",
+                    "user_id": user_id,
+                    "username": username,
+                    "speaking": speaking,
+                },
+
+                guild_id=guild_id,
+            )
+        except Exception:
+            logger.exception("Speaking broadcast failed")
+
+    # --- live draft transcription (A.2) ---
+
+    def draft_subscribers_inc(self, guild_id: int) -> int:
+        count = self.draft_subscribers.get(guild_id, 0) + 1
+        self.draft_subscribers[guild_id] = count
+        self._ensure_draft_task(guild_id)
+        return count
+
+    def draft_subscribers_dec(self, guild_id: int) -> int:
+        count = max(0, self.draft_subscribers.get(guild_id, 0) - 1)
+        if count:
+            self.draft_subscribers[guild_id] = count
+        else:
+            self.draft_subscribers.pop(guild_id, None)
+        return count
+
+    def _ensure_draft_task(self, guild_id: int) -> None:
+        session = self.session(guild_id)
+        if session is None:
+            return
+        task = self._draft_tasks.get(guild_id)
+        if task is None or task.done():
+            self._draft_tasks[guild_id] = asyncio.create_task(
+                self._draft_loop(session), name=f"recording-draft-{guild_id}"
+            )
+            session.draft_task = self._draft_tasks[guild_id]
+
+    async def draft_catchup(self, recording_id: int, since_seq: int) -> dict[str, Any]:
+        """Replay draft segments buffered in memory since a sequence number."""
+        for session in self.sessions.values():
+            if session.recording_id != recording_id:
+                continue
+            segments = [d for d in session.draft_buffer if d["seq"] > since_seq]
+            return {"segments": segments, "last_seq": session.draft_seq}
+        return {"segments": [], "last_seq": 0}
+
+    async def _get_live_model(self):
+        async with self._live_model_lock:
+            if self._live_model is None:
+                from faster_whisper import WhisperModel
+
+                size = self.config.transcribe_live_model
+                logger.info("Loading live draft model %r", size)
+                self._live_model = await asyncio.to_thread(
+                    WhisperModel,
+                    size,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=1,
+                    download_root=str(Path(self.config.recordings_dir) / "models"),
+                )
+            return self._live_model
+
+    async def _draft_loop(self, session: RecordingSession) -> None:
+        """Transcribe finalized utterance chunks with the tiny model while
+        panel viewers are subscribed. Chunks are metadata ranges over the
+        master per-user wav; the reader thread appends to `_chunks_meta`."""
+        from app.core.services.recorder_utils import read_raw_pcm_slice, transcribe_audio_with_vad
+
+        processed = session.draft_chunk_cursor
+        while True:
+            await asyncio.sleep(2)
+            if self.draft_subscribers.get(session.guild_id, 0) <= 0:
+                continue
+            if session.vc is None or not session.vc.is_connected():
+                return
+            sink = session.sink
+            meta = list(getattr(sink, "_chunks_meta", []))
+            new_chunks = meta[processed:]
+            if not new_chunks:
+                continue
+            processed = len(meta)
+            session.draft_chunk_cursor = processed
+            model = await self._get_live_model()
+            for chunk in new_chunks:
+                path = (
+                    Path(self.config.recordings_dir)
+                    / str(session.guild_id)
+                    / str(session.recording_id)
+                    / f"{chunk['user_id']}.wav"
+                )
+                audio = await asyncio.to_thread(
+                    read_raw_pcm_slice, path, chunk.get("frame_offset", 0), chunk.get("frame_count", 0)
+                )
+                if len(audio) < WHISPER_RATE // 2:
+                    continue
+                target_lang = session.language or None
+                if target_lang in ("", "auto"):
+                    target_lang = None
+                raw_segs = await asyncio.to_thread(
+                    transcribe_audio_with_vad, model, audio, target_lang
+                )
+                base = chunk.get("offset_start", 0.0)
+                segs = []
+                for start, dur, text, _words in raw_segs:
+                    if not text:
+                        continue
+                    session.draft_seq += 1
+                    seg = {
+                        "seq": session.draft_seq,
+                        "user_id": chunk["user_id"],
+                        "username": chunk.get("username", ""),
+                        "offset_s": round(base + start, 2),
+                        "duration_s": round(dur, 2),
+                        "text": text,
+                    }
+                    segs.append(seg)
+                    session.draft_buffer.append(seg)
+                if segs and self.hub is not None:
+                    try:
+                        await self.hub.broadcast(
+                            {
+                                "type": "recording_draft",
+                                "recording_id": session.recording_id,
+                                "segments": segs,
+                            },
+                            guild_id=session.guild_id,
+                        )
+                    except Exception:
+                        logger.exception("Draft broadcast failed")
 
     async def _watch(self, session: RecordingSession) -> None:
         """Auto-stop when the voice client dies (kick, channel delete, crash).

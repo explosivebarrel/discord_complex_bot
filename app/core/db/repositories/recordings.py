@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 
 from app.core.db.models import VoiceRecording, VoiceRecordingSegment, utcnow
 from app.core.db.repositories.base import BaseRepoMixin
@@ -120,18 +120,63 @@ class RecordingsRepoMixin(BaseRepoMixin):
                 session.add(VoiceRecordingSegment(recording_id=recording_id, words=words, **seg_dict))
             await session.commit()
 
-    async def list_voice_recordings(
-        self, guild_id: int, limit: int = 50, offset: int = 0
-    ) -> list[dict[str, Any]]:
+    async def update_recording_duration(self, recording_id: int, duration_s: float) -> None:
         async with self.session_factory() as session:
+            row = await session.get(VoiceRecording, recording_id)
+            if row is None:
+                return
+            row.duration_s = max(row.duration_s or 0.0, duration_s)
+            await session.commit()
+
+    async def list_voice_recordings(
+        self,
+        guild_id: int,
+        limit: int = 50,
+        offset: int = 0,
+        *,
+        status: str | None = None,
+        started_after: str | None = None,
+        started_before: str | None = None,
+        min_duration_s: float | None = None,
+        max_duration_s: float | None = None,
+        participant: int | None = None,
+        search: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        conds = [VoiceRecording.guild_id == guild_id]
+        if status:
+            conds.append(VoiceRecording.status == status)
+        if started_after:
+            conds.append(VoiceRecording.started_at >= started_after)
+        if started_before:
+            conds.append(VoiceRecording.started_at <= started_before)
+        if min_duration_s is not None:
+            conds.append(VoiceRecording.duration_s >= min_duration_s)
+        if max_duration_s is not None:
+            conds.append(VoiceRecording.duration_s <= max_duration_s)
+        if search:
+            conds.append(VoiceRecording.title.ilike(f"%{search}%"))
+        if participant is not None:
+            from sqlalchemy import exists
+
+            conds.append(
+                exists().where(
+                    VoiceRecordingSegment.recording_id == VoiceRecording.id,
+                    VoiceRecordingSegment.user_id == participant,
+                )
+            )
+        async with self.session_factory() as session:
+            total = await session.execute(
+                select(func.count()).select_from(VoiceRecording).where(*conds)
+            )
+            total_count = int(total.scalar() or 0)
             rows = await session.execute(
                 select(VoiceRecording)
-                .where(VoiceRecording.guild_id == guild_id)
+                .where(*conds)
                 .order_by(VoiceRecording.started_at.desc(), VoiceRecording.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
-            return [self._recording_dict(r) for r in rows.scalars()]
+            return [self._recording_dict(r) for r in rows.scalars()], total_count
 
     async def get_recording(self, recording_id: int, guild_id: int) -> dict[str, Any] | None:
         async with self.session_factory() as session:
@@ -208,6 +253,7 @@ class RecordingsRepoMixin(BaseRepoMixin):
             "status": row.status,
             "error": row.error,
             "title": row.title,
+            "duration_s": getattr(row, "duration_s", 0.0) or 0.0,
             "prompt": getattr(row, "prompt", "") or "",
             "language": getattr(row, "language", "") or "",
         }

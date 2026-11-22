@@ -268,7 +268,7 @@ export function GuildsPage() {
                     </Box>
                     <Box sx={{ display: "flex", gap: 1 }}>
                       <SectionButton
-                        label="Recordings"
+                        label="Recorder"
                         icon={<Mic />}
                         href={`/guild/${g.id}/recordings`}
                         enabled={guildAllows(g, "recordings")}

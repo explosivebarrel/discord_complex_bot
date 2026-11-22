@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.07.03";
+export const BOT_VERSION = "v3.08.00";
 
 export interface ChangelogBlock {
   version: string;
@@ -16,6 +16,19 @@ export interface ChangelogBlock {
 }
 
 export const CHANGELOG: ChangelogBlock[] = [
+  {
+    version: "v3.08.00",
+    commit: "pending",
+    date: "2026-11-23",
+    title: "Recorder page redesign: live view, interaction graph, draft transcription and the recordings library",
+    points: [
+      "The Recordings page becomes the Recorder: an inner sidebar (Record / Recordings) mirroring the player, Liquid Glass dock with the REC button protruding through the left edge and a millisecond timer (HH:MM:SS.sss)",
+      "Live interaction graph of the call: participants on a circle, edges grow when two people speak in the same window, the current speaker glows (real-time Discord speaking events)",
+      "Instant draft transcription: a tiny-model pipeline runs while recording (opt-in toggle in the dock), draft lines stream to open panels over the guild websocket with sequence-numbered catch-up",
+      "Recordings library: search + filter modal (date range, participants, duration, status), day-grouped list with durations, and a full playback view - waveform timelines with a draggable scope window, an <audio> player (mixed or per-speaker track) and a transcript that highlights the current line by playhead",
+      "Actions (delete / txt / srt / retranscribe-range / rename) moved into the transcript header menu; the list API gained filters, a total count and a stored duration",
+    ],
+  },
   {
     version: "v3.07.03",
     commit: "8684405",

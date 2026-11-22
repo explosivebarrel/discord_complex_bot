@@ -379,7 +379,8 @@ async def test_recording_db_roundtrip(db, config) -> None:
     segments = await db.get_segments(rid)
     # Ordered by offset, not insertion order.
     assert [s["username"] for s in segments] == ["Bob", "Alice"]
-    assert rid in [r["id"] for r in await db.list_voice_recordings(GUILD_ID)]
+    listed, total = await db.list_voice_recordings(GUILD_ID)
+    assert rid in [r["id"] for r in listed] and total == 1
     assert await db.delete_recording(rid, GUILD_ID)
     assert await db.get_recording(rid, GUILD_ID) is None
     assert await db.get_segments(rid) == []
@@ -443,10 +444,12 @@ async def recordings_api(config, db) -> AsyncIterator[httpx.AsyncClient]:
 
 async def test_recordings_list_and_404_contract(recordings_api, db) -> None:
     client = recordings_api
-    assert (await client.get(f"/api/guilds/{GUILD_ID}/recordings")).json() == []
+    empty = (await client.get(f"/api/guilds/{GUILD_ID}/recordings")).json()
+    assert empty == {"recordings": [], "total": 0}
     row = await db.add_voice_recording(GUILD_ID, 999, USER_ID, "tavern")
     listing = (await client.get(f"/api/guilds/{GUILD_ID}/recordings")).json()
-    assert listing[0]["id"] == row["id"] and listing[0]["status"] == "recording"
+    assert listing["recordings"][0]["id"] == row["id"]
+    assert listing["recordings"][0]["status"] == "recording" and listing["total"] == 1
     # Other-guild and unknown ids answer 404, never leak.
     r = await client.get(f"/api/guilds/{GUILD_ID}/recordings/{row['id'] + 1}")
     assert r.status_code == 404

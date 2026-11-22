@@ -1,7 +1,13 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { NotificationInfo, PlayerState } from "./api";
+import type { NotificationInfo, PlayerState, RecordingActive } from "./api";
 import { addNotification, loadRecentNotifications } from "./useNotifications";
+
+/** Recorder-side live events pushed over the same guild websocket. */
+export type RecorderEvent =
+  | { type: "recording_state"; state: RecordingActive | null }
+  | { type: "recording_speaking"; user_id: string; username: string; speaking: boolean }
+  | { type: "recording_draft"; recording_id: number; segments: import("./api").DraftSegment[] };
 
 interface SocketEntry {
   ws: WebSocket | null;
@@ -9,6 +15,7 @@ interface SocketEntry {
   listeners: Set<() => void>;
   retryTimer: number | null;
   retries: number;
+  recorderListeners: Set<(e: RecorderEvent) => void>;
 }
 
 const sockets = new Map<string, SocketEntry>();
@@ -17,7 +24,14 @@ const clients = new Map<string, QueryClient>();
 function entryFor(gid: string): SocketEntry {
   let entry = sockets.get(gid);
   if (!entry) {
-    entry = { ws: null, open: false, listeners: new Set(), retryTimer: null, retries: 0 };
+    entry = {
+      ws: null,
+      open: false,
+      listeners: new Set(),
+      retryTimer: null,
+      retries: 0,
+      recorderListeners: new Set(),
+    };
     sockets.set(gid, entry);
   }
   return entry;
@@ -42,7 +56,8 @@ function connect(gid: string) {
     try {
       const msg = JSON.parse(event.data) as
         | { type: "state"; state: PlayerState }
-        | { type: "notification"; notification: NotificationInfo };
+        | { type: "notification"; notification: NotificationInfo }
+        | RecorderEvent;
       if (msg.type === "state") {
         // Hand the snapshot to react-query: every usePlayerState reader
         // updates without an HTTP round-trip.
@@ -54,6 +69,12 @@ function connect(gid: string) {
           id: n.id ?? -Date.now(),
           created_at: n.created_at ?? new Date().toISOString(),
         });
+      } else if (
+        msg.type === "recording_state" ||
+        msg.type === "recording_speaking" ||
+        msg.type === "recording_draft"
+      ) {
+        entry.recorderListeners.forEach((fn) => fn(msg as RecorderEvent));
       }
     } catch {
       // Malformed frame: ignore, the connection stays up.
@@ -85,6 +106,28 @@ export function usePlayerSocket(gid: string) {
     connect(gid);
     loadRecentNotifications();
   }, [gid, queryClient]);
+}
+
+/** Subscribe to recorder-side live events (state changes, speaking,
+    draft transcript segments) carried over the same guild websocket. */
+export function useRecorderEvents(gid: string, handler: (e: RecorderEvent) => void) {
+  useEffect(() => {
+    if (!gid) return;
+    const entry = entryFor(gid);
+    entry.recorderListeners.add(handler);
+    connect(gid);
+    return () => {
+      entry.recorderListeners.delete(handler);
+    };
+  }, [gid, handler]);
+}
+
+/** Fire-and-forget send over the guild socket (draft opt-in lives here). */
+export function sendRecorderCommand(gid: string, payload: Record<string, unknown>) {
+  const entry = entryFor(gid);
+  if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+    entry.ws.send(JSON.stringify(payload));
+  }
 }
 
 /** Reactive "socket open" flag for slowing the polling fallback down. */

@@ -114,17 +114,68 @@ export function useGuildStats(guildId: string) {
 }
 
 /** Voice-call recordings; live statuses (recording/transcribing) re-poll. */
-export function useRecordings(guildId: string) {
+export type RecordingFilters = {
+  status?: string;
+  started_after?: string;
+  started_before?: string;
+  min_duration_s?: number;
+  max_duration_s?: number;
+  participant?: string;
+  search?: string;
+};
+
+export function useRecordings(guildId: string, filters?: RecordingFilters) {
   return useQuery({
-    queryKey: ["recordings", guildId],
-    queryFn: () => api.guildRecordings(guildId),
+    queryKey: ["recordings", guildId, filters ?? {}],
+    queryFn: () => api.guildRecordings(guildId, filters),
     enabled: guildId !== "",
     refetchInterval: (query) =>
-      query.state.data?.some(
+      query.state.data?.recordings.some(
         (r) => r.status === "recording" || r.status === "queued" || r.status === "transcribing",
       )
         ? 4000
         : false,
+  });
+}
+
+export function useRecordingActive(guildId: string) {
+  return useQuery({
+    queryKey: ["recording-active", guildId],
+    queryFn: () => api.recordingActive(guildId),
+    enabled: guildId !== "",
+    refetchInterval: 3000,
+  });
+}
+
+export function useRecordingStart(guildId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ channelId, title }: { channelId: string; title?: string }) =>
+      api.recordingStart(guildId, channelId, title),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["recording-active", guildId] });
+      qc.invalidateQueries({ queryKey: ["recordings", guildId] });
+    },
+  });
+}
+
+export function useRecordingStop(guildId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.recordingStop(guildId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["recording-active", guildId] });
+      qc.invalidateQueries({ queryKey: ["recordings", guildId] });
+    },
+  });
+}
+
+export function useRecordingPeaks(guildId: string, id: number | null, userId: string, buckets = 400) {
+  return useQuery({
+    queryKey: ["recording-peaks", guildId, id, userId, buckets],
+    queryFn: () => api.recordingPeaks(guildId, id!, userId, buckets),
+    enabled: guildId !== "" && id !== null,
+    staleTime: 5 * 60 * 1000,
   });
 }
 

@@ -296,14 +296,32 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     await websocket.accept()
     hub = get_hub(app)
     await hub.connect(guild_id, websocket)
+    recorder = getattr(app.state, "recorder", None)
+    draft_subscribed = False
     try:
         await websocket.send_json({"type": "state", "state": await music.get_state(guild_id)})
         while True:
-            # The client only pings; any text keeps the socket alive.
-            await websocket.receive_text()
+            raw = await websocket.receive_text()
+            # Draft-transcription opt-in: the Recorder page toggles this on
+            # and off; the pipeline only runs while someone is listening.
+            if recorder is not None and '"recording_draft_subscribe"' in raw:
+                try:
+                    import json as _json
+
+                    on = bool(_json.loads(raw).get("on", False))
+                except Exception:
+                    on = False
+                if on and not draft_subscribed:
+                    draft_subscribed = True
+                    recorder.draft_subscribers_inc(guild_id)
+                elif not on and draft_subscribed:
+                    draft_subscribed = False
+                    recorder.draft_subscribers_dec(guild_id)
     except Exception:  # noqa: BLE001 - disconnects are the normal exit
         pass
     finally:
+        if draft_subscribed and recorder is not None:
+            recorder.draft_subscribers_dec(guild_id)
         await hub.disconnect(guild_id, websocket)
 
 

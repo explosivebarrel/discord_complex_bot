@@ -301,7 +301,34 @@ export interface VoiceRecordingInfo {
   status: "recording" | "queued" | "transcribing" | "done" | "failed";
   error: string;
   title: string;
-  speakers?: { user_id: string; username: string }[];
+  duration_s: number;
+  speakers?: { user_id: string; username: string; avatar_url?: string | null }[];
+}
+
+/** Live recording snapshot for the Recorder dock and graph. */
+export interface RecordingActive {
+  recording_id: number;
+  guild_id: string;
+  channel_id: string;
+  channel_name: string;
+  started_by: string;
+  started_at: string;
+  elapsed_s: number;
+  prompt: string;
+  language: string;
+  participants: { user_id: string; username: string; avatar_url?: string | null }[];
+  speaking: string[];
+  draft_seq: number;
+  size_bytes: number;
+}
+
+export interface DraftSegment {
+  seq: number;
+  user_id: string;
+  username: string;
+  offset_s: number;
+  duration_s: number;
+  text: string;
 }
 
 export interface TranscriptWord {
@@ -713,8 +740,61 @@ export const api = {
   guildStats: (guildId: string) =>
     fetch(`/api/admin/guilds/${guildId}/stats`).then((r) => handle<GuildStats>(r)),
 
-  guildRecordings: (guildId: string) =>
-    fetch(`/api/guilds/${guildId}/recordings`).then((r) => handle<VoiceRecordingInfo[]>(r)),
+  guildRecordings: (
+    guildId: string,
+    filters?: {
+      status?: string;
+      started_after?: string;
+      started_before?: string;
+      min_duration_s?: number;
+      max_duration_s?: number;
+      participant?: string;
+      search?: string;
+      offset?: number;
+    },
+  ) => {
+    const q = new URLSearchParams();
+    if (filters) {
+      for (const [k, v] of Object.entries(filters)) {
+        if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+      }
+    }
+    return fetch(`/api/guilds/${guildId}/recordings?${q}`).then(
+      (r) => handle<{ recordings: VoiceRecordingInfo[]; total: number }>(r),
+    );
+  },
+
+  recorderMyChannel: (guildId: string) =>
+    fetch(`/api/guilds/${guildId}/recordings/my-channel`).then((r) =>
+      handle<{ channel_id: string; channel_name: string } | null>(r),
+    ),
+
+  recordingActive: (guildId: string) =>
+    fetch(`/api/guilds/${guildId}/recordings/active`).then((r) =>
+      handle<RecordingActive | null>(r),
+    ),
+
+  recordingStart: (guildId: string, channelId: string, title?: string) =>
+    fetch(`/api/guilds/${guildId}/recordings/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel_id: channelId, title }),
+    }).then((r) => handle<VoiceRecordingInfo>(r)),
+
+  recordingStop: (guildId: string) =>
+    fetch(`/api/guilds/${guildId}/recordings/stop`, { method: "POST" }).then((r) =>
+      handle<VoiceRecordingInfo>(r),
+    ),
+
+  recordingDraft: (guildId: string, id: number, sinceSeq: number) =>
+    fetch(`/api/guilds/${guildId}/recordings/${id}/draft?since_seq=${sinceSeq}`).then((r) =>
+      handle<{ segments: DraftSegment[]; last_seq: number }>(r),
+    ),
+
+  recordingPeaks: (guildId: string, id: number, userId: string, buckets = 400) =>
+    fetch(`/api/guilds/${guildId}/recordings/${id}/peaks?user_id=${userId}&buckets=${buckets}`).then((r) =>
+      handle<{ peaks: number[]; cached: boolean }>(r),
+    ),
 
   recordingTranscript: (guildId: string, id: number) =>
     fetch(`/api/guilds/${guildId}/recordings/${id}/transcript`).then((r) => handle<TranscriptSegment[]>(r)),

@@ -1,0 +1,556 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Box,
+  Button,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Menu,
+  MenuItem,
+  TextField,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import { alpha } from "@mui/material/styles";
+import { IconMoreHoriz, IconPause, IconPlayArrow } from "../icons";
+import { useDeleteRecording, useRetranscribeRange } from "../../queries";
+import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
+
+function stamp(seconds: number): string {
+  const s = Math.floor(seconds);
+  return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+const PeaksContext = createContext<{ peaks: number[] }>({ peaks: [] });
+
+/** Canvas waveform renderer: bars from a peaks array. */
+function Waveform({
+  peaks,
+  progress,
+  scope,
+  variant,
+  onSeek,
+}: {
+  peaks: number[];
+  /** Playhead position 0..1. */
+  progress: number;
+  /** Visible window 0..1 pair (for the zoomed lower timeline). */
+  scope?: [number, number];
+  variant: "full" | "zoom";
+  onSeek?: (fraction: number) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const style = getComputedStyle(canvas);
+    const color = style.color || "#b39ddb";
+    const dim = withAlpha(color, 0.35);
+
+    const [a, b] = variant === "zoom" && scope ? scope : [0, 1];
+    const startIdx = Math.floor(a * peaks.length);
+    const endIdx = Math.max(startIdx + 1, Math.ceil(b * peaks.length));
+    const slice = peaks.slice(startIdx, endIdx);
+    const barW = 2;
+    const gap = 1;
+    const barCount = Math.floor(w / (barW + gap));
+    const bucket = Math.max(1, Math.ceil(slice.length / barCount));
+    const mid = h / 2;
+
+    for (let i = 0; i < barCount; i += 1) {
+      const from = i * bucket;
+      const to = Math.min(slice.length, (i + 1) * bucket);
+      let peak = 0;
+      for (let j = from; j < to; j += 1) peak = Math.max(peak, slice[j] ?? 0);
+      const barH = Math.max(2, peak * (h * 0.92));
+      const x = i * (barW + gap) + gap;
+      const fraction = (startIdx + (i + 0.5) * bucket) / Math.max(peaks.length, 1);
+      const played = fraction <= progress;
+      ctx.fillStyle = played ? color : dim;
+      ctx.fillRect(x, mid - barH / 2, barW, barH);
+    }
+
+    if (variant === "zoom") {
+      const x = progress * w;
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.min(Math.max(x, 0), w - 1), 0, 1.5, h);
+    }
+  }, [peaks, progress, scope, variant]);
+
+  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!onSeek) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    let fraction = (e.clientX - rect.left) / rect.width;
+    if (variant === "zoom" && scope) {
+      fraction = scope[0] + fraction * (scope[1] - scope[0]);
+    }
+    onSeek(Math.min(Math.max(fraction, 0), 1));
+  };
+
+  return (
+    <canvas
+      ref={canvasRef}
+      onClick={onSeek ? handleClick : undefined}
+      style={{
+        width: "100%",
+        height: variant === "full" ? 44 : 64,
+        display: "block",
+        cursor: onSeek ? "pointer" : "default",
+        color: "inherit",
+      }}
+    />
+  );
+}
+
+function withAlpha(color: string, alphaValue: number): string {
+  if (color.startsWith("rgba")) return color;
+  if (color.startsWith("rgb")) {
+    const nums = color.slice(4, -1).split(",").map((s) => parseInt(s, 10));
+    return `rgba(${nums[0]},${nums[1]},${nums[2]},${alphaValue})`;
+  }
+  return color;
+}
+
+/** Drag-select window over the full waveform. */
+function ScopeSelector({ onScope }: { onScope: (s: [number, number]) => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const drag = useRef<{ startX: number } | null>(null);
+  const [ghost, setGhost] = useState<[number, number] | null>(null);
+  const { peaks: ctxPeaks } = useContext(PeaksContext);
+
+  const toFraction = (clientX: number) => {
+    const rect = ref.current!.getBoundingClientRect();
+    return Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
+  };
+
+  return (
+    <Box
+      ref={ref}
+      sx={{ position: "relative", userSelect: "none", "& canvas": { color: "text.secondary" } }}
+      onPointerDown={(e) => {
+        drag.current = { startX: toFraction(e.clientX) };
+        setGhost([drag.current.startX, drag.current.startX]);
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (!drag.current) return;
+        const cur = toFraction(e.clientX);
+        setGhost([Math.min(drag.current.startX, cur), Math.max(drag.current.startX, cur)]);
+      }}
+      onPointerUp={(e) => {
+        if (!drag.current) return;
+        const cur = toFraction(e.clientX);
+        const lo = Math.min(drag.current.startX, cur);
+        const hi = Math.max(drag.current.startX, cur);
+        drag.current = null;
+        setGhost(null);
+        if (hi - lo > 0.02) onScope([lo, hi]);
+        else onScope([0, 1]); // a click resets the scope to the full timeline
+      }}
+    >
+      <Waveform peaks={ctxPeaks} progress={-1} variant="full" />
+      {ghost && (
+        <Box
+          sx={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: `${ghost[0] * 100}%`,
+            width: `${(ghost[1] - ghost[0]) * 100}%`,
+            bgcolor: (t) => alpha(t.palette.primary.main, 0.18),
+            borderLeft: "1px solid",
+            borderRight: "1px solid",
+            borderColor: "primary.main",
+            pointerEvents: "none",
+          }}
+        />
+      )}
+    </Box>
+  );
+}
+
+function audioSrcFor(guildId: string, recordingId: number, track: string): string {
+  return track === "mixed"
+    ? `/api/guilds/${guildId}/recordings/${recordingId}/audio/mixed`
+    : `/api/guilds/${guildId}/recordings/${recordingId}/audio/${track}`;
+}
+
+/**
+ * The right panel of the Recordings tab: audio player, two timelines
+ * (full scope + zoomed playhead) and the transcript with the active-line
+ * highlight. Word timecodes show on hover; clicking a word/line seeks.
+ */
+export function TranscriptPanel({
+  segments,
+  peaks,
+  recording,
+  guildId,
+}: {
+  segments: TranscriptSegment[];
+  peaks: number[];
+  recording: VoiceRecordingInfo;
+  guildId: string;
+}) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [speakers, setSpeakers] = useState<{ id: string; name: string }[]>([]);
+  const [track, setTrack] = useState("mixed");
+  const [playing, setPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [scope, setScope] = useState<[number, number]>([0, 1]);
+  const [menuOpen, setMenuOpen] = useState<{ x: number; y: number } | null>(null);
+  const del = useDeleteRecording(guildId);
+  const retranscribe = useRetranscribeRange(guildId);
+  const [retranscribeOpen, setRetranscribeOpen] = useState(false);
+
+  const seekTo = useCallback(
+    (s: number) => {
+      const el = audioRef.current;
+      const max = duration || 0;
+      const clamped = Math.min(Math.max(s, 0), max);
+      if (el && Number.isFinite(el.duration) && el.duration > 0) {
+        el.currentTime = clamped;
+      }
+      setCurrentTime(clamped);
+    },
+    [duration],
+  );
+
+  const activeIdx = useMemo(() => {
+    let idx = -1;
+    segments.forEach((s, i) => {
+      if (s.offset_s <= currentTime && currentTime <= s.offset_s + Math.max(s.duration_s, 1)) idx = i;
+    });
+    return idx;
+  }, [segments, currentTime]);
+
+  // Auto-scroll to the active line (NowPlayingScreen pattern).
+  useEffect(() => {
+    const el = listRef.current?.querySelector("[data-active='true']");
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [activeIdx]);
+
+  // Derive the speaker list from the transcript.
+  useEffect(() => {
+    const map = new Map<string, string>();
+    segments.forEach((s) => map.set(String(s.user_id), s.username || `user ${s.user_id}`));
+    setSpeakers([...map.entries()].map(([id, name]) => ({ id, name })));
+    setScope([0, 1]);
+    setCurrentTime(0);
+  }, [segments, recording.id]);
+
+  const durationS = duration || Math.max(...segments.map((s) => s.offset_s + s.duration_s), 1);
+  const zoomPeaks = useMemo(() => {
+    const [a, b] = scope;
+    const start = Math.floor(a * peaks.length);
+    const end = Math.max(start + 1, Math.ceil(b * peaks.length));
+    return peaks.slice(start, end);
+  }, [peaks, scope]);
+  const zoomDuration = (scope[1] - scope[0]) * durationS;
+  const zoomProgress = Math.min(
+    Math.max((currentTime - scope[0] * durationS) / Math.max(zoomDuration, 0.1), 0),
+    1,
+  );
+
+  return (
+    <PeaksContext.Provider value={{ peaks }}>
+      <Box sx={{ display: "flex", flexDirection: "column", height: "100%", gap: 1.5, p: 1.5, minWidth: 0 }}>
+        {/* Header: title + actions menu. */}
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Typography variant="h6" noWrap sx={{ flex: 1 }}>
+            {recording.title}
+          </Typography>
+          <IconButton onClick={(e) => setMenuOpen({ x: e.clientX, y: e.clientY })} aria-label="Recording actions">
+            <IconMoreHoriz />
+          </IconButton>
+          <Menu
+            open={menuOpen !== null}
+            onClose={() => setMenuOpen(null)}
+            anchorReference="anchorPosition"
+            anchorPosition={menuOpen ? { top: menuOpen.y, left: menuOpen.x } : undefined}
+          >
+            <MenuItem
+              onClick={() => {
+                setMenuOpen(null);
+                setRetranscribeOpen(true);
+              }}
+            >
+              Re-transcribe range…
+            </MenuItem>
+            <MenuItem
+              component="a"
+              href={`/api/guilds/${guildId}/recordings/${recording.id}/download`}
+              onClick={() => setMenuOpen(null)}
+            >
+              Download txt
+            </MenuItem>
+            <MenuItem
+              component="a"
+              href={`/api/guilds/${guildId}/recordings/${recording.id}/download?fmt=srt`}
+              onClick={() => setMenuOpen(null)}
+            >
+              Download srt
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setMenuOpen(null);
+                if (window.confirm(`Delete recording #${recording.id} with its audio files?`)) {
+                  del.mutate(recording.id);
+                }
+              }}
+              sx={{ color: "error.main" }}
+            >
+              Delete
+            </MenuItem>
+          </Menu>
+        </Box>
+
+        {/* Player: play/pause + speaker track chips. */}
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Tooltip title={playing ? "Pause" : "Play"}>
+            <IconButton
+              onClick={() => {
+                const el = audioRef.current;
+                if (!el) return;
+                if (playing) el.pause();
+                else void el.play();
+              }}
+              sx={{ borderRadius: "50%", bgcolor: "primary.main", color: "primary.contrastText", width: 44, height: 44 }}
+              aria-label={playing ? "Pause" : "Play"}
+            >
+              {playing ? <IconPause /> : <IconPlayArrow />}
+            </IconButton>
+          </Tooltip>
+          <Typography
+            variant="caption"
+            sx={{ color: "text.secondary", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}
+          >
+            {stamp(currentTime)} / {stamp(durationS)}
+          </Typography>
+          <Box sx={{ flex: 1 }} />
+          {speakers.length > 1 && (
+            <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+              <Chip size="small" label="Mixed" color={track === "mixed" ? "primary" : "default"} onClick={() => setTrack("mixed")} />
+              {speakers.map((sp) => (
+                <Chip
+                  key={sp.id}
+                  size="small"
+                  label={sp.name}
+                  color={track === sp.id ? "primary" : "default"}
+                  onClick={() => setTrack(sp.id)}
+                />
+              ))}
+            </Box>
+          )}
+        </Box>
+        <audio
+          ref={audioRef}
+          src={audioSrcFor(guildId, recording.id, track)}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onTimeUpdate={(e) => setCurrentTime((e.target as HTMLAudioElement).currentTime)}
+          onLoadedMetadata={(e) => {
+            const el = e.target as HTMLAudioElement;
+            if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
+          }}
+          hidden
+        />
+
+        {/* Upper timeline: full waveform + scope window. */}
+        <Box>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
+            Scope: {stamp(scope[0] * durationS)} – {stamp(scope[1] * durationS)} (drag to reselect)
+          </Typography>
+          <ScopeSelector onScope={setScope} />
+        </Box>
+
+        {/* Lower timeline: zoomed waveform with the playhead. */}
+        <Box>
+          <Waveform
+            peaks={zoomPeaks}
+            progress={zoomProgress}
+            variant="zoom"
+            onSeek={(f) => seekTo(scope[0] * durationS + f * zoomDuration)}
+          />
+        </Box>
+
+        {/* Transcript. */}
+        <Box
+          ref={listRef}
+          sx={{
+            flex: 1,
+            overflowY: "auto",
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            gap: 0.75,
+            py: 1,
+          }}
+        >
+          {segments.length === 0 ? (
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              No speech was detected in this recording.
+            </Typography>
+          ) : (
+            segments.map((seg, i) => {
+              const active = i === activeIdx;
+              const inScope =
+                seg.offset_s + seg.duration_s >= scope[0] * durationS && seg.offset_s <= scope[1] * durationS;
+              return (
+                <Box
+                  key={i}
+                  data-active={active}
+                  onClick={() => seekTo(seg.offset_s + 0.01)}
+                  sx={{
+                    px: 1,
+                    py: 0.5,
+                    borderRadius: 2,
+                    cursor: "pointer",
+                    bgcolor: active ? (t) => alpha(t.palette.primary.main, 0.14) : "transparent",
+                    border: "1px solid",
+                    borderColor: active ? "primary.main" : "transparent",
+                    transition: "background-color .2s, border-color .2s",
+                    opacity: inScope ? 1 : 0.55,
+                  }}
+                >
+                  <Typography
+                    component="span"
+                    variant="caption"
+                    sx={{ color: "text.secondary", mr: 1, fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {stamp(seg.offset_s)}
+                  </Typography>
+                  <Typography component="span" variant="body2" sx={{ fontWeight: 600, mr: 1 }}>
+                    {seg.username || `user ${seg.user_id}`}
+                  </Typography>
+                  {seg.words?.length ? (
+                    seg.words.map((w: TranscriptWord, j: number) => (
+                      <Typography
+                        key={j}
+                        component="span"
+                        variant="body2"
+                        sx={{ display: "inline", color: "text.primary" }}
+                        title={`${stamp(w.start)} – ${stamp(w.end)}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          seekTo(w.start);
+                        }}
+                      >
+                        {w.w}{" "}
+                      </Typography>
+                    ))
+                  ) : (
+                    <Typography component="span" variant="body2" sx={{ color: "text.primary" }}>
+                      {seg.text}
+                    </Typography>
+                  )}
+                </Box>
+              );
+            })
+          )}
+        </Box>
+
+        <RetranscribeModal
+          open={retranscribeOpen}
+          onClose={() => setRetranscribeOpen(false)}
+          recordingId={recording.id}
+          durationS={durationS}
+          speakers={speakers.map((s) => ({ user_id: Number(s.id), username: s.name }))}
+          currentTime={currentTime}
+          retranscribe={retranscribe}
+        />
+      </Box>
+    </PeaksContext.Provider>
+  );
+}
+
+function RetranscribeModal({
+  open,
+  onClose,
+  recordingId,
+  durationS,
+  speakers,
+  currentTime,
+  retranscribe,
+}: {
+  open: boolean;
+  onClose: () => void;
+  recordingId: number;
+  durationS: number;
+  speakers: { user_id: number; username: string }[];
+  currentTime: number;
+  retranscribe: ReturnType<typeof useRetranscribeRange>;
+}) {
+  const [start, setStart] = useState("0");
+  const [end, setEnd] = useState("30");
+  const [userId, setUserId] = useState("");
+  useEffect(() => {
+    if (open) {
+      const s = Math.max(0, Math.floor(currentTime - 5));
+      setStart(String(s));
+      setEnd(String(Math.min(Math.round(durationS), Math.floor(currentTime + 30))));
+    }
+  }, [open, currentTime, durationS]);
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Re-transcribe range</DialogTitle>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Replaces transcript lines inside the range (anchored at the current playhead).
+        </Typography>
+        <Box sx={{ display: "flex", gap: 2 }}>
+          <TextField size="small" type="number" label="Start (s)" value={start} onChange={(e) => setStart(e.target.value)} />
+          <TextField size="small" type="number" label="End (s)" value={end} onChange={(e) => setEnd(e.target.value)} />
+        </Box>
+        <TextField
+          size="small"
+          select
+          label="Speaker (optional)"
+          value={userId}
+          onChange={(e) => setUserId(e.target.value)}
+          slotProps={{ select: { native: true } as never }}
+        >
+          <option value="">All speakers</option>
+          {speakers.map((s) => (
+            <option key={s.user_id} value={s.user_id}>
+              {s.username}
+            </option>
+          ))}
+        </TextField>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          variant="contained"
+          onClick={() => {
+            retranscribe.mutate({
+              id: recordingId,
+              start_s: Number(start) || 0,
+              end_s: Number(end) || durationS,
+              user_id: userId ? Number(userId) : null,
+            });
+            onClose();
+          }}
+          disabled={retranscribe.isPending}
+        >
+          Re-transcribe
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}

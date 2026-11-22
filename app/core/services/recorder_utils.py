@@ -382,3 +382,38 @@ def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[
     except Exception:
         logger.exception("Failed to compress recording audio in %s", session_dir)
     return results
+
+
+def read_raw_pcm_slice(path: Path, frame_offset: int, frame_count: int) -> np.ndarray:
+    """Read a bounded PCM slice from a master wav that is still being written.
+
+    The sink appends s16le mono frames right after the 44-byte RIFF header and
+    only patches the header on close, so wave.open('rb') sees a stale frame
+    count while the recording is live. Reading the raw data region by byte
+    offset sidesteps that. Resamples to 16 kHz float32 for Whisper.
+    """
+    import numpy as np
+
+    byte_offset = 44 + frame_offset * 2
+    if not path.is_file() or frame_count <= 0:
+        return np.zeros(0, dtype=np.float32)
+    try:
+        with open(path, "rb") as f:
+            f.seek(byte_offset)
+            raw = f.read(frame_count * 2)
+    except OSError:
+        return np.zeros(0, dtype=np.float32)
+    if len(raw) < 2:
+        return np.zeros(0, dtype=np.float32)
+    usable = (len(raw) // 2) * 2
+    samples = np.frombuffer(raw[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+    target_len = int(len(samples) * WHISPER_RATE / PCM_RATE)
+    if target_len == 0:
+        return np.zeros(0, dtype=np.float32)
+    x_new = np.linspace(0, len(samples) - 1, target_len)
+    audio = np.interp(x_new, np.arange(len(samples)), samples).astype(np.float32)
+    audio = audio - float(np.mean(audio))
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-4:
+        audio = (audio / peak * 0.90).astype(np.float32)
+    return audio
