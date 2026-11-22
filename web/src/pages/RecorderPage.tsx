@@ -26,7 +26,7 @@ import {
 import { IconSearch } from "../components/icons";
 import { MsIcon } from "../components/MsIcon";
 import { RecorderNav, type RecorderTab } from "../components/recorder/RecorderNav";
-import { RecorderDock } from "../components/recorder/RecorderDock";
+import { RecorderDockSlot, type RecorderFields } from "../components/recorder/RecorderDock";
 import { ParticipantGraph } from "../components/recorder/ParticipantGraph";
 import { LiveDraftPanel } from "../components/recorder/LiveDraftPanel";
 import { CardSkeleton } from "../components/Skeletons";
@@ -65,35 +65,15 @@ function timeLabel(iso: string): string {
 // ---------------------------------------------------------------------------
 
 function RecordTab({
-  guildId,
   active,
   speaking,
-  liveTranscript,
-  onLiveTranscriptToggle,
-  onStart,
-  onStop,
 }: {
   guildId: string;
   active: RecordingActive | null;
   speaking: Set<string>;
-  liveTranscript: boolean;
-  onLiveTranscriptToggle: (on: boolean) => void;
-  onStart: (payload: { channelId: string; title?: string; prompt?: string; language?: string }) => void;
-  onStop: () => void;
 }) {
-  const { data: myChannel } = useQuery({
-    queryKey: ["recorder-my-channel", guildId],
-    queryFn: () => api.recorderMyChannel(guildId),
-    enabled: guildId !== "" && !active,
-  });
-  const { data: channels } = useQuery({
-    queryKey: ["recorder-channels", guildId],
-    queryFn: () => api.voiceChannels(guildId),
-    enabled: guildId !== "" && !active && !myChannel,
-  });
-
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, height: "100%", overflow: "hidden" }}>
+    <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, height: "100%" }}>
       {active ? (
         <ParticipantGraph active={active} speaking={speaking} />
       ) : (
@@ -103,22 +83,14 @@ function RecordTab({
               <MsIcon name="radio_button_checked" fontSize={44} />
               <Typography variant="h6">No active recording</Typography>
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                Press the REC button below (or use <code>/record start</code>) while sitting in a
-                voice channel. The graph, live timer and draft transcription appear here.
+                Press the REC button in the dock below (or use <code>/record start</code>) while
+                sitting in a voice channel. The graph, live timer and draft transcription appear
+                here.
               </Typography>
             </CardContent>
           </Card>
         </Box>
       )}
-      <RecorderDock
-        active={active}
-        liveTranscript={liveTranscript}
-        onLiveTranscriptToggle={onLiveTranscriptToggle}
-        onStart={onStart}
-        onStop={onStop}
-        channels={channels ?? []}
-        myChannel={myChannel ?? null}
-      />
     </Box>
   );
 }
@@ -546,6 +518,17 @@ export function RecorderPage() {
   const stopMutation = useRecordingStop(gid, {
     onError: (e: Error) => feedback.show(e.message, "error"),
   });
+  const [fields, setFields] = useState<RecorderFields>({ title: "", prompt: "", language: "" });
+  const { data: myChannel } = useQuery({
+    queryKey: ["recorder-my-channel", gid],
+    queryFn: () => api.recorderMyChannel(gid),
+    enabled: gid !== "" && !active,
+  });
+  const { data: voiceChannels } = useQuery({
+    queryKey: ["recorder-channels", gid],
+    queryFn: () => api.voiceChannels(gid),
+    enabled: gid !== "" && !active && !myChannel,
+  });
   // Tab from the URL, like the player page (browser back works).
   const tab: RecorderTab = location.pathname.endsWith("/list") ? "recordings" : "record";
   const onTab = useCallback(
@@ -568,6 +551,23 @@ export function RecorderPage() {
     <RecorderNav tab={tab} onTab={onTab} collapsed={navCollapsed} onToggle={toggleNav} />
   );
 
+  // The recorder dock rides in the AppShell dock slot: pinned below the
+  // content column, full width, with the collapsible settings bar above it.
+  const dock =
+    tab === "record" ? (
+      <RecorderDockSlot
+        active={active ?? null}
+        liveTranscript={liveTranscript}
+        onLiveTranscriptToggle={setLiveTranscript}
+        onStart={(payload) => startMutation.mutate(payload)}
+        onStop={() => stopMutation.mutate()}
+        channels={voiceChannels ?? []}
+        myChannel={myChannel ?? null}
+        fields={fields}
+        onFieldsChange={setFields}
+      />
+    ) : undefined;
+
   if (loading) {
     return (
       <AppShell me={me} back title="Recorder" leftNav={recorderNav} scroll={false} rightTitle="Recorder">
@@ -577,8 +577,12 @@ export function RecorderPage() {
   }
 
   const right =
-    tab === "record" && active ? (
-      <LiveDraftPanel segments={drafts} enabled={liveTranscript} onEnable={setLiveTranscript} />
+    tab === "record" ? (
+      <LiveDraftPanel
+        segments={drafts}
+        enabled={liveTranscript && active !== null}
+        onEnable={setLiveTranscript}
+      />
     ) : undefined;
 
   return (
@@ -588,18 +592,13 @@ export function RecorderPage() {
       title="Recorder"
       leftNav={recorderNav}
       right={right}
+      rightTitle="Recorder"
       rightBadge={drafts.length}
+      dock={dock}
+      scroll={false}
     >
       {tab === "record" ? (
-        <RecordTab
-          guildId={gid}
-          active={active ?? null}
-          speaking={speaking}
-          liveTranscript={liveTranscript}
-          onLiveTranscriptToggle={setLiveTranscript}
-          onStart={(payload) => startMutation.mutate(payload)}
-          onStop={() => stopMutation.mutate()}
-        />
+        <RecordTab guildId={gid} active={active ?? null} speaking={speaking} />
       ) : (
         <RecordingsTab guildId={gid} filters={filters} onFiltersChange={setFilters} />
       )}

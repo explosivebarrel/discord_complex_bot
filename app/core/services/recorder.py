@@ -661,11 +661,17 @@ class RecorderService:
 
     async def _speaking_loop(self, session: RecordingSession) -> None:
         """Diff the packet-activity speaking set every 0.4s and broadcast
-        changes. The sink tracks per-uid packet times — no dependence on
-        library events or the member cache."""
+        changes; every ~4s also push the full recording state (disk size,
+        participants) so the panel never needs to poll /active. The sink
+        tracks per-uid packet times — no dependence on library events or
+        the member cache."""
+        tick = 0
         while True:
             await asyncio.sleep(0.4)
+            tick += 1
             try:
+                if tick % 10 == 0:
+                    await self._broadcast_recording_state(session.guild_id)
                 now = time.monotonic()
                 sink = session.sink
                 if sink is None:

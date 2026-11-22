@@ -4,20 +4,21 @@ import { useTheme } from "@mui/material/styles";
 import type { RecordingActive } from "../../api";
 
 const NODE_R = 30;
-const SPRING_LEN = 210;
+const SPRING_LEN = 220;
 const DAMP = 0.82;
 const EDGE_DECAY = 0.15;
-
 function pairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
+type P = { x: number; y: number; vx: number; vy: number };
+
 /**
- * Physical interaction graph of the live call: draggable avatars, co-speech
- * links act as springs pulling people together, a soft center gravity keeps
- * everyone from flying away, the current speaker glows. Positions live in a
- * ref and are painted straight onto the SVG in a rAF loop — no React
- * re-render per frame.
+ * Physical interaction graph of the live call: draggable avatars, soft
+ * center gravity, co-speech links acting as springs. Avatars are HTML
+ * elements absolutely positioned over an SVG lines layer (foreignObject
+ * inside a transformed <g> glitches drag painting), positions painted
+ * straight from a rAF loop without React re-renders.
  */
 export function ParticipantGraph({
   active,
@@ -31,10 +32,11 @@ export function ParticipantGraph({
 }) {
   const theme = useTheme();
   const participants = active.participants;
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const groupRefs = useRef<Map<string, SVGGElement | null>>(new Map());
   const lineRefs = useRef<Map<string, SVGLineElement | null>>(new Map());
-  const posRef = useRef<Map<string, { x: number; y: number; vx: number; vy: number }>>(new Map());
+  const nodeRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const posRef = useRef<Map<string, P>>(new Map());
   const edgesRef = useRef<Map<string, number>>(new Map());
   const dragRef = useRef<{ uid: string } | null>(null);
   const speakingRef = useRef(speaking);
@@ -78,14 +80,14 @@ export function ParticipantGraph({
     }
   }, [speaking]);
 
-  // The physics loop.
+  // The physics + paint loop.
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
     let decay = 0;
 
     const paint = () => {
-      // Edges with weight.
+      // Lines between current node positions.
       for (const [key, weight] of edgesRef.current) {
         const line = lineRefs.current.get(key);
         const [a, b] = key.split("|");
@@ -97,22 +99,17 @@ export function ParticipantGraph({
         line.setAttribute("x2", String(pb.x));
         line.setAttribute("y2", String(pb.y));
         line.setAttribute("stroke-width", String(Math.min(1 + weight * 0.6, 5)));
-        line.setAttribute("opacity", String(Math.min(0.3 + weight * 0.07, 0.9)));
+        line.setAttribute("opacity", String(Math.min(0.22 + weight * 0.07, 0.9)));
       }
-      // Nodes: position + speaking glow.
-      for (const [uid, g] of groupRefs.current) {
+      // Node positions + speaking glow.
+      for (const [uid, node] of nodeRefs.current) {
         const p = posRef.current.get(uid);
-        if (!g || !p) continue;
-        g.setAttribute("transform", `translate(${p.x} ${p.y})`);
-        const circle = g.querySelector("[data-avatar-ring='1']");
-        if (circle) {
-          const isSpeaking = speakingRef.current.has(uid);
-          circle.setAttribute("stroke", isSpeaking ? theme.palette.primary.main : theme.palette.divider);
-          circle.setAttribute(
-            "filter",
-            isSpeaking ? `drop-shadow(0 0 10px ${theme.palette.primary.main})` : "none",
-          );
-        }
+        if (!node || !p) continue;
+        node.style.transform = `translate(${p.x - NODE_R}px, ${p.y - NODE_R}px)`;
+        const isSpeaking = speakingRef.current.has(uid);
+        node.style.borderColor = isSpeaking ? theme.palette.primary.main : theme.palette.divider;
+        node.style.boxShadow = isSpeaking ? `0 0 16px ${theme.palette.primary.main}` : "none";
+        node.style.opacity = isSpeaking ? "1" : "0.85";
       }
     };
 
@@ -134,7 +131,7 @@ export function ParticipantGraph({
         const dx = pb.x - pa.x;
         const dy = pb.y - pa.y;
         const dist = Math.max(Math.hypot(dx, dy), 1);
-        const f = ((dist - SPRING_LEN) / dist) * (2.2 + weight * 0.9) * dt;
+        const f = ((dist - SPRING_LEN) / dist) * (2.4 + weight * 0.9) * dt;
         if (dragging !== a) {
           pa.vx += dx * f;
           pa.vy += dy * f;
@@ -148,16 +145,16 @@ export function ParticipantGraph({
       for (const [uid, p] of arr) {
         // Soft center gravity.
         if (dragging !== uid) {
-          p.vx += (cx - p.x) * 0.7 * dt;
-          p.vy += (cy - p.y) * 0.7 * dt;
+          p.vx += (cx - p.x) * 0.8 * dt;
+          p.vy += (cy - p.y) * 0.8 * dt;
         }
-        // Pairwise repulsion, keeps avatars from stacking.
+        // Pairwise repulsion.
         for (const [otherUid, q] of arr) {
           if (otherUid === uid) continue;
           const dx = p.x - q.x;
           const dy = p.y - q.y;
           const d2 = Math.max(dx * dx + dy * dy, 900);
-          const f = (6000 / d2) * dt;
+          const f = (9000 / d2) * dt;
           if (dragging !== uid) {
             p.vx += (dx / Math.sqrt(d2)) * f;
             p.vy += (dy / Math.sqrt(d2)) * f;
@@ -195,87 +192,110 @@ export function ParticipantGraph({
     return () => cancelAnimationFrame(raf);
   }, [size, theme, idsKey]);
 
-  // Drag: pointer events resolved by hit-testing node distance.
-  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    const rect = svgRef.current!.getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * size;
-    const py = ((e.clientY - rect.top) / rect.height) * size;
-    let best: { uid: string; dist: number } | null = null;
-    for (const [uid, p] of posRef.current) {
-      const d = Math.hypot(p.x - px, p.y - py);
-      if (d <= NODE_R + 8 && (!best || d < best.dist)) best = { uid, dist: d };
-    }
-    if (best) {
-      dragRef.current = { uid: best.uid };
-      svgRef.current!.setPointerCapture(e.pointerId);
-    }
-  };
-  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragRef.current) return;
-    const rect = svgRef.current!.getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * size;
-    const py = ((e.clientY - rect.top) / rect.height) * size;
-    const p = posRef.current.get(dragRef.current.uid);
-    if (p) {
-      p.x = Math.min(Math.max(px, NODE_R + 6), size - NODE_R - 6);
-      p.y = Math.min(Math.max(py, NODE_R + 6), size - NODE_R - 6);
-    }
-  };
-  const onPointerUp = () => {
-    dragRef.current = null;
-  };
-
-  const visibleEdges = useMemo(() => {
-    const list: string[] = [];
+  // Faint base edges between every pair of participants — the graph reads
+  // as connected from the first frame; co-speech strengthens them.
+  const baseEdges = useMemo(() => {
+    const list: { key: string; a: string; b: string }[] = [];
     for (let i = 0; i < participants.length; i += 1) {
       for (let j = i + 1; j < participants.length; j += 1) {
-        list.push(pairKey(participants[i].user_id, participants[j].user_id));
+        list.push({
+          key: pairKey(participants[i].user_id, participants[j].user_id),
+          a: participants[i].user_id,
+          b: participants[j].user_id,
+        });
       }
     }
     return list;
   }, [participants]);
 
+  const onNodePointerDown = (uid: string) => (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragRef.current = { uid };
+    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+  };
+  const onNodePointerMove = (uid: string) => (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.uid !== uid) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const scale = size / rect.width;
+    const px = ((e.clientX - rect.left) * scale);
+    const py = ((e.clientY - rect.top) * scale);
+    const p = posRef.current.get(uid);
+    if (p) {
+      p.x = Math.min(Math.max(px, NODE_R + 6), size - NODE_R - 6);
+      p.y = Math.min(Math.max(py, NODE_R + 6), size - NODE_R - 6);
+    }
+  };
+  const onNodePointerUp = () => {
+    dragRef.current = null;
+  };
+
   return (
-    <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, minHeight: 0 }}>
-      <svg
-        ref={svgRef}
-        width={size}
-        height={size}
-        style={{ maxWidth: "100%", maxHeight: "100%", touchAction: "none", cursor: "grab" }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        {visibleEdges.map((pair) => (
+    <Box
+      ref={containerRef}
+      sx={{
+        position: "relative",
+        flex: 1,
+        minHeight: 0,
+        // Square container keeps the physics coordinate space undistorted.
+        width: size,
+        maxWidth: "100%",
+        maxHeight: "100%",
+        mx: "auto",
+      }}
+    >
+      <svg ref={svgRef} width={size} height={size} style={{ position: "absolute", inset: 0 }}>
+        {baseEdges.map((e) => (
           <line
-            key={pair}
+            key={e.key}
             ref={(el) => {
-              lineRefs.current.set(pair, el);
+              lineRefs.current.set(e.key, el);
             }}
             stroke={theme.palette.primary.main}
             strokeLinecap="round"
-            opacity={0}
+            opacity={0.12}
           />
         ))}
-        {participants.map((p) => (
-          <g
-            key={p.user_id}
-            ref={(el) => {
-              groupRefs.current.set(p.user_id, el);
-            }}
-          >
-            <circle data-avatar-ring="1" r={NODE_R + 2} fill="none" strokeWidth={2} />
-            <foreignObject x={-NODE_R} y={-NODE_R} width={NODE_R * 2} height={NODE_R * 2}>
-              <Tooltip title={p.username} placement="top">
-                <Avatar src={p.avatar_url ?? undefined} sx={{ width: 52, height: 52, cursor: "grab" }}>
-                  {p.username.slice(0, 1)}
-                </Avatar>
-              </Tooltip>
-            </foreignObject>
-          </g>
-        ))}
       </svg>
+      {participants.map((p) => (
+        <Box
+          key={p.user_id}
+          ref={(el: HTMLDivElement | null) => {
+            nodeRefs.current.set(p.user_id, el);
+          }}
+          onPointerDown={onNodePointerDown(p.user_id)}
+          onPointerMove={onNodePointerMove(p.user_id)}
+          onPointerUp={onNodePointerUp}
+          onPointerCancel={onNodePointerUp}
+          sx={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: NODE_R * 2,
+            height: NODE_R * 2,
+            borderRadius: "50%",
+            border: "2px solid",
+            borderColor: "divider",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "grab",
+            touchAction: "none",
+            transition: "box-shadow .25s, opacity .25s",
+            willChange: "transform",
+            userSelect: "none",
+            "&:active": { cursor: "grabbing" },
+          }}
+        >
+          <Tooltip title={p.username} placement="top">
+            <Avatar src={p.avatar_url ?? undefined} sx={{ width: 50, height: 50, pointerEvents: "none" }}>
+              {p.username.slice(0, 1)}
+            </Avatar>
+          </Tooltip>
+        </Box>
+      ))}
     </Box>
   );
 }

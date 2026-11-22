@@ -143,7 +143,9 @@ export function useRecordingActive(guildId: string) {
     queryKey: ["recording-active", guildId],
     queryFn: () => api.recordingActive(guildId),
     enabled: guildId !== "",
-    refetchInterval: 3000,
+    // Live updates arrive over the guild websocket (recording_state);
+    // the slow poll is only a reconnect fallback.
+    refetchInterval: 15000,
   });
 }
 
