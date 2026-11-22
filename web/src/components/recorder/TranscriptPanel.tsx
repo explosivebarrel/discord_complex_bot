@@ -14,7 +14,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+import { alpha, useTheme } from "@mui/material/styles";
 import { IconMoreHoriz, IconPause, IconPlayArrow } from "../icons";
 import { useDeleteRecording, useRetranscribeRange } from "../../queries";
 import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
@@ -43,6 +43,18 @@ function Waveform({
   onSeek?: (fraction: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const theme = useTheme();
+  const [canvasWidth, setCanvasWidth] = useState(0);
+
+  // Redraw on container resize: the canvas pixels must track the layout.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ro = new ResizeObserver(() => setCanvasWidth(canvas.clientWidth));
+    ro.observe(canvas);
+    setCanvasWidth(canvas.clientWidth);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -52,13 +64,13 @@ function Waveform({
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
+    if (w === 0 || h === 0) return;
     canvas.width = w * dpr;
     canvas.height = h * dpr;
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const style = getComputedStyle(canvas);
-    const color = style.color || "#b39ddb";
+    const color = theme.palette.primary.main;
     const dim = withAlpha(color, 0.35);
 
     const [a, b] = variant === "zoom" && scope ? scope : [0, 1];
@@ -89,7 +101,15 @@ function Waveform({
       ctx.fillStyle = color;
       ctx.fillRect(Math.min(Math.max(x, 0), w - 1), 0, 1.5, h);
     }
-  }, [peaks, progress, scope, variant]);
+    // Full variant: two boundary lines marking the selected scope.
+    if (variant === "full" && scope) {
+      ctx.fillStyle = theme.palette.primary.main;
+      for (const bound of scope) {
+        const x = Math.min(Math.max(bound * w, 0), w - 1.5);
+        ctx.fillRect(x, 0, 1.5, h);
+      }
+    }
+  }, [peaks, progress, scope, variant, canvasWidth, theme]);
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!onSeek) return;
@@ -184,8 +204,9 @@ function ScopeSelector({ onScope }: { onScope: (s: [number, number]) => void }) 
 }
 
 function audioSrcFor(guildId: string, recordingId: number, track: string): string {
+  // "mixed" is a query variant: the path route types user_id as an int.
   return track === "mixed"
-    ? `/api/guilds/${guildId}/recordings/${recordingId}/audio/mixed`
+    ? `/api/guilds/${guildId}/recordings/${recordingId}/audio?user_id=mixed`
     : `/api/guilds/${guildId}/recordings/${recordingId}/audio/${track}`;
 }
 
@@ -403,9 +424,11 @@ export function TranscriptPanel({
           }}
         >
           {segments.length === 0 ? (
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              No speech was detected in this recording.
-            </Typography>
+            <Box sx={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                No speech was detected in this recording.
+              </Typography>
+            </Box>
           ) : (
             segments.map((seg, i) => {
               const active = i === activeIdx;

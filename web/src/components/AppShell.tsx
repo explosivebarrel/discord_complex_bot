@@ -177,11 +177,12 @@ function DrawerContent({
             <GuildTab
               to={`/guild/${active.id}/recordings`}
               icon={Ic.recordings}
-              label="Recordings"
+              label="Recorder"
               collapsed={collapsed}
               disabled={!guildAllows(active, "recordings")}
               botBlocked={active.bot_access?.recordings === false}
               onClick={onNavigate}
+              alsoActive={[`/guild/${active.id}/recordings/list`]}
             />
             {/* Secondary sections live one click deeper so the rail stays
                 short; the arrow turns as the group expands. */}

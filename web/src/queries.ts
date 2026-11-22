@@ -147,7 +147,10 @@ export function useRecordingActive(guildId: string) {
   });
 }
 
-export function useRecordingStart(guildId: string) {
+export function useRecordingStart(
+  guildId: string,
+  options?: { onError?: (e: Error) => void },
+) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ channelId, title }: { channelId: string; title?: string }) =>
@@ -156,10 +159,11 @@ export function useRecordingStart(guildId: string) {
       qc.invalidateQueries({ queryKey: ["recording-active", guildId] });
       qc.invalidateQueries({ queryKey: ["recordings", guildId] });
     },
+    onError: (e: Error) => options?.onError?.(e),
   });
 }
 
-export function useRecordingStop(guildId: string) {
+export function useRecordingStop(guildId: string, options?: { onError?: (e: Error) => void }) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api.recordingStop(guildId),
@@ -167,6 +171,7 @@ export function useRecordingStop(guildId: string) {
       qc.invalidateQueries({ queryKey: ["recording-active", guildId] });
       qc.invalidateQueries({ queryKey: ["recordings", guildId] });
     },
+    onError: (e: Error) => options?.onError?.(e),
   });
 }
 

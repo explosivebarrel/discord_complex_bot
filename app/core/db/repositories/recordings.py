@@ -178,6 +178,16 @@ class RecordingsRepoMixin(BaseRepoMixin):
             )
             return [self._recording_dict(r) for r in rows.scalars()], total_count
 
+    async def recordings_without_duration(self, limit: int = 500) -> list[dict[str, Any]]:
+        async with self.session_factory() as session:
+            rows = await session.execute(
+                select(VoiceRecording)
+                .where(VoiceRecording.duration_s == 0, VoiceRecording.status.in_(("done", "failed")))
+                .order_by(VoiceRecording.id.desc())
+                .limit(limit)
+            )
+            return [self._recording_dict(r) for r in rows.scalars()]
+
     async def get_recording(self, recording_id: int, guild_id: int) -> dict[str, Any] | None:
         async with self.session_factory() as session:
             row = await session.get(VoiceRecording, recording_id)

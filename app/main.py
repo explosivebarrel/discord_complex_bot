@@ -94,6 +94,7 @@ def create_app() -> FastAPI:
         app.state.recorder = recorder
         # No session or transcription survives the restart; mark dead rows.
         await recorder.fail_stale_recordings()
+        await recorder.backfill_durations()
         state_task = asyncio.create_task(_player_state_loop(app, hub), name="player-state-push")
         availability_task = asyncio.create_task(
             availability.loop(config, db, bot, music), name="availability"

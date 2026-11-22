@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Badge,
@@ -38,10 +39,12 @@ import {
   type RecordingFilters,
 } from "../queries";
 import { TranscriptPanel } from "../components/recorder/TranscriptPanel";
+import { useMediaQuery } from "@mui/material";
+import type { Theme } from "@mui/material/styles";
 import { useAuth } from "../useAuth";
+import { useFeedback } from "../components/Feedback";
 import { AppShell } from "../components/AppShell";
 import { useRecorderEvents, sendRecorderCommand } from "../usePlayerSocket";
-import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import type { DraftSegment, RecordingActive, VoiceRecordingInfo } from "../api";
 
@@ -136,6 +139,10 @@ function RecordingsTab({
   const [selected, setSelected] = useState<number | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const recordings = data?.recordings ?? [];
+  // Narrow screens show either the list or the player view, never both.
+  const isNarrow = useMediaQuery((t: Theme) => t.breakpoints.down("lg"));
+  const showList = !isNarrow || selected === null;
+  const showPlayer = !isNarrow || selected !== null;
 
   // Group by day for the markers.
   const groups = useMemo(() => {
@@ -150,9 +157,23 @@ function RecordingsTab({
 
   return (
     <Box sx={{ display: "flex", alignItems: "stretch", flex: 1, minHeight: 0, gap: 1.5, p: 1 }}>
+      {showPlayer && (
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+        {isNarrow && (
+          <Tooltip title="Back to the list">
+            <IconButton
+              onClick={() => setSelected(null)}
+              aria-label="Back to the list"
+              sx={{ alignSelf: "flex-start", mb: 0.5 }}
+            >
+              <MsIcon name="arrow_back" fontSize={22} />
+            </IconButton>
+          </Tooltip>
+        )}
         <RecorderRightPanel guildId={guildId} selectedId={selected} recordings={recordings} />
       </Box>
+      )}
+      {showList && (
       <Box sx={{ width: { xs: "100%", lg: 380 }, flexShrink: 0, display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
         <Box sx={{ display: "flex", gap: 1 }}>
           <TextField
@@ -210,7 +231,7 @@ function RecordingsTab({
             ))}
         </Box>
       </Box>
-
+      )}
       <RecordingsFiltersModal
         open={filtersOpen}
         filters={filters}
@@ -462,9 +483,13 @@ export function RecorderPage() {
     draftSeqRef.current = 0;
   }, [active?.recording_id]);
 
-  const startMutation = useRecordingStart(gid);
-  const stopMutation = useRecordingStop(gid);
-
+  const feedback = useFeedback();
+  const startMutation = useRecordingStart(gid, {
+    onError: (e: Error) => feedback.show(e.message, "error"),
+  });
+  const stopMutation = useRecordingStop(gid, {
+    onError: (e: Error) => feedback.show(e.message, "error"),
+  });
   // Tab from the URL, like the player page (browser back works).
   const tab: RecorderTab = location.pathname.endsWith("/list") ? "recordings" : "record";
   const onTab = useCallback(

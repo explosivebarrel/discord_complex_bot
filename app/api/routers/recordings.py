@@ -293,22 +293,9 @@ async def recording_peaks(
         raise HTTPException(status_code=404, detail="Recording not found")
     buckets = max(50, min(buckets, 4000))
     directory = _recording_dir(config, guild_id, recording_id)
-    cache = directory / f"peaks_{user_id}_{buckets}.json"
-    if cache.is_file():
-        try:
-            return {"peaks": json.loads(cache.read_text(encoding="utf-8")), "cached": True}
-        except Exception:
-            pass
 
-    import numpy as np
-
-    from app.core.services.recorder_utils import read_opus_chunk, read_wav_chunk
-
-    # Determine total duration: prefer stored duration, else max wav frames.
-    total_s = float(recording.get("duration_s") or 0.0)
-    if total_s <= 0:
-        total_s = 1.0
-
+    # Resolve the audio source first: its mtime keys the cache so stale
+    # flat peaks (e.g. computed before a re-transcribe) never resurface.
     source: Path | None = None
     use_opus = False
     if user_id == "mixed":
@@ -335,6 +322,34 @@ async def recording_peaks(
                 break
     if source is None:
         raise HTTPException(status_code=404, detail="Audio not found")
+
+    cache = directory / f"peaks_{user_id}_{buckets}_{int(source.stat().st_mtime)}.json"
+    if cache.is_file():
+        try:
+            return {"peaks": json.loads(cache.read_text(encoding="utf-8")), "cached": True}
+        except Exception:
+            pass
+
+    import numpy as np
+
+    from app.core.services.recorder_utils import read_opus_chunk, read_wav_chunk
+
+    # Total duration comes from the source file itself (never from the
+    # stored duration column, which can be 0 on old recordings).
+    if use_opus:
+        total_s = float(recording.get("duration_s") or 0.0)
+        bundle = directory / "transcript.json"
+        if total_s <= 0 and bundle.is_file():
+            try:
+                data = json.loads(bundle.read_text(encoding="utf-8"))
+                segments = data.get("segments", []) if isinstance(data, dict) else data
+                ends = [s.get("offset_s", 0) + s.get("duration_s", 0) for s in segments]
+                if ends:
+                    total_s = float(max(ends))
+            except Exception:
+                pass
+        if total_s <= 0:
+            total_s = 1.0
 
     reader = read_opus_chunk if use_opus else read_wav_chunk
     if use_opus:

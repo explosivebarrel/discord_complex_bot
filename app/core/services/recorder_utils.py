@@ -417,3 +417,51 @@ def read_raw_pcm_slice(path: Path, frame_offset: int, frame_count: int) -> np.nd
     if peak > 1e-4:
         audio = (audio / peak * 0.90).astype(np.float32)
     return audio
+
+
+def probe_recording_duration(session_dir: Path) -> float:
+    """Best-effort duration of a finished recording (seconds).
+
+    Tries the transcript bundle (last segment end), then per-speaker wav
+    frame counts, then ffprobe on the mixed opus. 0 when nothing works.
+    """
+    import json as _json
+
+    try:
+        bundle = session_dir / "transcript.json"
+        if bundle.is_file():
+            data = _json.loads(bundle.read_text(encoding="utf-8"))
+            segments = data.get("segments", []) if isinstance(data, dict) else data
+            ends = [s.get("offset_s", 0) + s.get("duration_s", 0) for s in segments]
+            if ends:
+                return float(max(ends))
+    except Exception:
+        pass
+
+    try:
+        total = 0.0
+        for wav in session_dir.glob("*.wav"):
+            if wav.stem == "mixed":
+                continue
+            with wave.open(str(wav), "rb") as wf:
+                total = max(total, wf.getnframes() / float(wf.getframerate() or PCM_RATE))
+        if total > 0:
+            return total
+    except Exception:
+        pass
+
+    try:
+        import subprocess as _sub
+
+        mixed = session_dir / "mixed.opus"
+        if mixed.is_file() and shutil.which("ffprobe"):
+            res = _sub.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", str(mixed)],
+                stdout=_sub.PIPE, stderr=_sub.DEVNULL,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return float(res.stdout.strip())
+    except Exception:
+        pass
+    return 0.0

@@ -218,6 +218,8 @@ export function RecorderDock({
             height: 60,
             borderRadius: "999px",
             zIndex: 2,
+            // Same treatment as the player's play FAB (glass lens or frost
+            // panel, primary tint), just protruding through the left edge.
             ...(fabFrost
               ? {
                   backdropFilter: `blur(${glassTuning.fabBlur ?? 12}px) saturate(1.4)`,
@@ -225,12 +227,13 @@ export function RecorderDock({
                   border: `1px solid ${t.surface.neonBorder ?? "rgba(255,255,255,.2)"}`,
                 }
               : {}),
-            ...(recording
-              ? { color: "error.main", cursor: "default" }
-              : { color: "error.main", "&:hover": { transform: "translateY(-50%) scale(1.06)" } }),
-            ...(glassWebgl || fabFrost
+            color: recording ? "error.main" : t.palette.primary.contrastText,
+            "&:hover": recording
               ? {}
-              : { bgcolor: t.palette.primary.main, color: t.palette.primary.contrastText }),
+              : { transform: "translateY(-50%) scale(1.06)" },
+            ...(glassWebgl || fabFrost
+              ? { bgcolor: recording ? t.palette.error.main : glassTuning.lensTint }
+              : { bgcolor: recording ? t.palette.error.main : t.palette.primary.main }),
           })}
         >
           {recording ? (

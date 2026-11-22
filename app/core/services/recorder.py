@@ -957,6 +957,29 @@ class RecorderService:
             finally:
                 self._queue.task_done()
 
+    async def backfill_durations(self) -> None:
+        """Older recordings predate the duration column: derive it from the
+        transcript bundle / wav frames / ffprobe once at startup."""
+        try:
+            rows = await self.db.recordings_without_duration()
+            if not rows:
+                return
+            from app.core.services.recorder_utils import probe_recording_duration
+
+            fixed = 0
+            for row in rows:
+                session_dir = (
+                    Path(self.config.recordings_dir) / str(row["guild_id"]) / str(row["id"])
+                )
+                duration = round(probe_recording_duration(session_dir), 2)
+                if duration > 0:
+                    await self.db.update_recording_duration(row["id"], duration)
+                    fixed += 1
+            if fixed:
+                logger.info("Backfilled duration for %s recording(s)", fixed)
+        except Exception:
+            logger.exception("Duration backfill failed")
+
     async def fail_stale_recordings(self) -> None:
         """Mark in-flight work dead after a restart: no session or worker
         survives the process, so those rows would sit queued forever."""
