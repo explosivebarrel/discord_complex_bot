@@ -116,6 +116,32 @@ grep -i rejoin` and that the default voice channel still exists. One
 Discord token = one running bot: two instances with the same token fight
 over the gateway (stop the old one before starting the new one).
 
+## Voice recording & transcription
+
+### How much disk space do call recordings take, and how is it managed?
+
+- During recording, audio is streamed directly into **mono 48kHz 16-bit PCM WAV** per speaker (~96 KB/s per person speaking, or ~345 MB/hour). No temporary chunk files are written to disk.
+- Once transcription completes, each speaker's audio is compressed to **Opus** (~16 KB/s, or ~58 MB/hour) along with a call-wide `mixed.opus`.
+- Heavy `.wav` files are automatically purged after `WAV_RETENTION_DAYS` (default 7 days), leaving lightweight `.opus` files and full transcripts (`.json`, `.txt`, `.srt`).
+- The storage safety guard (`RECORDING_MIN_DISK_MB`, default 2048 MB) monitors free space and refuses starting or auto-stops calls before disk runs out.
+
+### Speech was transcribed in the wrong language or with misrecognized words
+
+Whisper can occasionally misidentify language on short or multilingual phrases (e.g. interpreting English tech terms in a Russian conversation as Ukrainian, Korean or Welsh).
+- In the web panel's **Recordings** page, expand the recording transcript.
+- Click **"Re-transcribe range"** to select a custom time interval and force a specific language (`en`, `ru`, etc.) or pass a terminology prompt.
+- Alternatively, hover over any transcript row and click the **Tune** icon next to the timestamp: this pre-fills the exact start time, end time, and speaker, letting you override language or context in one click.
+
+### Can the bot record and play music at the same time?
+
+Discord accounts can only have one active voice connection per server.
+- By default, recording and music are in **exclusive mode**: `/record start` refuses if music is playing, and music cannot start while a call is being recorded.
+- To use both simultaneously, create a second bot in the Discord Developer Portal and set `RECORDER_BOT_TOKEN` in `.env`. The dedicated recording bot will handle voice capture independently.
+
+### How does the bot handle Discord DAVE end-to-end encryption?
+
+Discord voice channels use the DAVE E2EE protocol. The bot integrates with `davey` / `discord-ext-voice_recv` to decrypt inbound voice frames in real time before writing the PCM stream. If DAVE encryption fails or libopus is missing, the watchdog detects reader errors and logs clear diagnostics.
+
 ## Fonts / icons
 
 ### Icons render as raw text ("play_circle" instead of an icon)

@@ -78,6 +78,25 @@ LavaSrc cannot paginate: one request returns the first 100 x
 - Resolve each track right before it plays through the deferred QueueItem
   mechanism. Needed only when playlists longer than 1000 show up.
 
+## 7. Voice call recording & AI transcription (shipped)
+
+Per-speaker voice recording and AI transcription:
+
+- `/record start` and `/record stop` slash commands with per-speaker audio isolation via Discord SSRC.
+- DAVE E2EE protocol real-time frame decryption via `davey` / `discord-ext-voice_recv`.
+- Local `faster-whisper` transcription with pause-aware VAD segmentation and word-level timecodes.
+- Multi-format exports: structured `transcript.json` with per-word offsets, formatted `transcript.txt`, and subtitle `transcript.srt`.
+- Web panel interface with live transcripts, audio streaming, and multi-format downloads.
+
+## 8. Storage optimization & granular range re-transcription (shipped)
+
+Large-scale voice call performance and interactive editing:
+
+- **Mono downmix**: direct mono 48kHz 16-bit PCM recording halving WAV storage footprint (96 KB/s vs 192 KB/s per speaker).
+- **Zero-file chunking**: eliminated thousands of temporary chunk files on disk; speech intervals are indexed in memory and sliced on the fly with bounded RAM buffer (< 1MB).
+- **Disk safety guard**: configurable `RECORDING_MIN_DISK_MB` (default 2GB) preventing host out-of-disk conditions and auto-stopping calls gracefully if storage drops below limit.
+- **Granular range re-transcription**: interactive web dialog and per-segment tuning buttons to re-transcribe custom time intervals or specific speakers with manual language (`en`, `ru`, etc.) and prompt overrides. Overlapping segments are atomically updated in the database and on-disk files.
+
 ## Constraint: one voice channel per bot per guild
 
 Discord gives each member (bots included) one voice state per guild. A single

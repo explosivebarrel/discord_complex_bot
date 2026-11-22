@@ -42,6 +42,7 @@ backdrop, aurora mesh, god rays) with regular flat themes as the fallback.
 | 🖥️ **Web panel** | Live player (websocket push), drag-and-drop queue management, per-server statistics, notification feed, and a **Liquid Glass** UI. |
 | 🛠️ **Moderation & posts** | Publish from the panel or with `/post` and `/announce` — forum channels get real threads. The composer has a Discord-markdown toolbar, mentions, server emojis and a live preview. |
 | 🔐 **Roles** | Regular members control the player; server admins (and the super-admin from `.env`) manage settings, stats, posts and per-action player permissions. |
+| 🎙️ **Call recording & AI transcription** | Record voice calls with per-speaker audio isolation (`/record start`). Speech is transcribed locally via **faster-whisper** with word-level timestamps, pause-aware VAD segmentation, and multi-format exports (JSON, TXT, SRT). Features real-time mono downmix (halving WAV size), in-memory stream slicing (< 1MB RAM), disk safety guard (`RECORDING_MIN_DISK_MB`), and interactive range re-transcription with custom language and prompt overrides in the web panel. |
 | 📊 **Monitoring** | A built-in availability monitor samples every service (Discord, Lavalink, sources) once a minute with hourly/daily/monthly charts on the About page. |
 
 Not every YouTube video is playable from every network — the panel probes
@@ -52,8 +53,10 @@ search results and tells you about HLS/DRM limits before you queue a track.
 ```text
 [Web panel (React SPA)] ──HTTP──▶ [FastAPI ──┐
 [Discord clients] ──Gateway──▶   discord.py  ├─▶ [SQLite (settings, history, sessions)]
-                                 wavelink ────┼─▶ [Lavalink] ──▶ YouTube / SoundCloud /
-                                              └─Voice UDP─▶  Yandex Music / radio / …
+                                 wavelink ───┼─▶ [Lavalink] ──▶ YouTube / SoundCloud / ...
+                                 voice_recv ─┼─▶ [Voice recording & DAVE E2EE] ──▶ Mono WAV
+                                             │      └─▶ faster-whisper (local AI) ──▶ Transcript (JSON/TXT/SRT)
+                                             └─Voice UDP─▶ Yandex Music / radio / …
 ```
 
 Four containers ship with Docker Compose:
@@ -114,6 +117,14 @@ cp .env.example .env
 | `VK_RESOLVER_URL` | Address of the VK sidecar (compose wires it automatically) |
 | `MUSIC_LIBRARY_DIR` | Local audio library folder (`data/music`) |
 | `INTERNAL_BASE_URL` | Address Lavalink uses to reach the app (compose: `http://app:8000`) |
+| `RECORDINGS_DIR` | Voice-call recordings & Whisper models folder (`data/voice`) |
+| `RECORDER_BOT_TOKEN` | Optional separate bot token for recording (allows music and recording simultaneously) |
+| `TRANSCRIBE_MODEL` | Faster-whisper model (`tiny`, `base`, `small`, `medium`, `large-v3`) |
+| `TRANSCRIBE_LANGUAGE` | Default transcription language (empty = auto-detect per call) |
+| `TRANSCRIBE_THREADS` | Number of CPU threads for Whisper transcription (default `2`) |
+| `WAV_RETENTION_DAYS` | Days to keep heavy raw `.wav` before purging (keeps `.opus`, default `7`) |
+| `RECORDING_MIN_DISK_MB` | Free disk safety threshold (in MB) — auto-stops call if storage is low (default `2048`) |
+| `RECORDING_MAX_HOURS` | Maximum recording duration in hours before automatic stop (default `6`) |
 
 ### 4. Run
 

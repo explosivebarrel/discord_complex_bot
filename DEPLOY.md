@@ -112,6 +112,23 @@ MSYS_NO_PATHCONV=1 docker run --rm -v discord_complex_bot_bot-data:/data:ro \
 Move `data/` + the DB together, stop the source app first, and never run
 two bots with one Discord token — they fight over the gateway session.
 
+## Voice Call Recording & AI Transcription
+
+The bot includes an integrated voice recording and Whisper transcription engine:
+
+- **Hardware & RAM**: Local transcription runs on `faster-whisper` (default model `small`, quantized to `int8` on CPU). It requires ~1–1.5 GB of RAM during transcription.
+- **Storage sizing**:
+  - The bot records Discord audio in **mono 48kHz 16-bit PCM** (~96 KB/s per active speaker, ~345 MB/hour).
+  - Speech activity intervals are indexed in memory with microsecond array slicing (no temporary chunk files written to disk).
+  - After transcription, audio is compressed into **Opus** (~16 KB/s per speaker, ~58 MB/hour), cutting permanent storage footprint by over 80%.
+  - Raw `.wav` files are kept for `WAV_RETENTION_DAYS` (default 7 days) to allow high-precision re-transcription, after which they are purged while keeping `.opus` and transcripts intact.
+- **Disk safety guard (`RECORDING_MIN_DISK_MB`)**:
+  - Guard threshold default is `2048` (2 GB).
+  - The bot refuses `/record start` if free storage is below this threshold and automatically stops ongoing recordings with an administrator alert if disk space runs critically low.
+- **Concurrent recording & music**:
+  - By default, Discord allows one voice connection per guild. Recording and music playback run in exclusive mode.
+  - To allow simultaneous recording and music playback, create a second Discord bot in the Developer Portal and set its token in `RECORDER_BOT_TOKEN`. The recorder bot will join voice channels independently.
+
 ## YouTube on a RU-located server
 
 The Lavalink youtube-source plugin is gated by a reachability supervisor
