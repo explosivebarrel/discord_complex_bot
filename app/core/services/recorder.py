@@ -49,6 +49,7 @@ from app.core.services.recorder_utils import (
     detect_speech_language,
     format_transcript_srt,
     format_transcript_txt,
+    normalize_recording_audio,
     read_opus_chunk,
     read_wav_chunk,
     transcribe_audio_with_vad,
@@ -87,6 +88,7 @@ class RecordingSession:
     sink: object = None  # SpeakerSink at runtime
     watch_task: asyncio.Task | None = None
     draft_task: asyncio.Task | None = None
+    speaking_task: asyncio.Task | None = None
     # Populated on stop, before the transcription runs.
     speaker_files: dict[int, Path] = field(default_factory=dict)
     usernames: dict[int, str] = field(default_factory=dict)
@@ -296,7 +298,9 @@ class RecorderService:
         )
         self.sessions[guild_id] = session
         session.watch_task = asyncio.create_task(self._watch(session), name=f"recording-watch-{guild_id}")
-        self._register_speaking_listeners(session)
+        session.speaking_task = asyncio.create_task(
+            self._speaking_loop(session), name=f"recording-speaking-{guild_id}"
+        )
         await self._broadcast_recording_state(guild_id)
         await self.db.audit(
             "record.start",
@@ -317,10 +321,13 @@ class RecorderService:
             session.watch_task.cancel()
         if session.draft_task is not None:
             session.draft_task.cancel()
+        if session.speaking_task is not None:
+            session.speaking_task.cancel()
         draft_task = self._draft_tasks.pop(guild_id, None)
         if draft_task is not None:
             draft_task.cancel()
         self.draft_subscribers.pop(guild_id, None)
+        session.speaking.clear()
         vc, sink = session.vc, session.sink
         session.vc = None
         try:
@@ -353,6 +360,11 @@ class RecorderService:
             return await self.db.get_recording(session.recording_id, guild_id)
 
         await self._broadcast_recording_state(guild_id)  # ended -> state None
+        # Pre-processing before transcription and compression: per-speaker
+        # high-pass + EBU R128 loudness normalization in place (ffmpeg).
+        for path in session.speaker_files.values():
+            if path.exists():
+                await asyncio.to_thread(normalize_recording_audio, path)
         await self.db.update_recording_status(session.recording_id, "queued")
         await self.db.update_recording_duration(session.recording_id, session.duration_s)
         await self.db.audit(
@@ -588,17 +600,29 @@ class RecorderService:
             return 0
 
     def _participant_entries(self, session: RecordingSession) -> list[dict[str, Any]]:
-        """Current participants with avatar urls, for the graph and lists."""
+        """Everyone connected to the voice channel (not only speakers), with
+        avatar urls — the graph vertices and the participant lists."""
         guild = getattr(self.bot, "get_guild", lambda _gid: None)(session.guild_id)
+        channel = guild.get_channel(session.channel_id) if guild else None
+        entries: dict[int, dict[str, Any]] = {}
+        for member in getattr(channel, "members", []) or []:
+            entries[member.id] = {
+                "user_id": member.id,
+                "username": member.display_name,
+                "avatar_url": member.display_avatar.url,
+                "speaking": member.id in session.speaking,
+            }
+        # Speakers without a cached member (rare) still show up.
         users = getattr(session.sink, "_users", {}) if session.sink is not None else {}
-        entries = []
         for uid, name in users.items():
-            avatar = None
-            member = guild.get_member(uid) if guild else None
-            if member is not None:
-                avatar = member.display_avatar.url
-            entries.append({"user_id": uid, "username": name, "avatar_url": avatar})
-        return entries
+            if uid not in entries:
+                entries[uid] = {
+                    "user_id": uid,
+                    "username": name,
+                    "avatar_url": None,
+                    "speaking": uid in session.speaking,
+                }
+        return list(entries.values())
 
     def active_payload(self, guild_id: int) -> dict[str, Any] | None:
         """Everything the Recorder page live view needs in one snapshot."""
@@ -635,33 +659,34 @@ class RecorderService:
         except Exception:
             logger.exception("Recording state broadcast failed")
 
-    def _register_speaking_listeners(self, session: RecordingSession) -> None:
-        """Voice_recv dispatches per-user speaking events on the event loop —
-        broadcast them so the panel can highlight the current speaker."""
-
-        async def _on_speaking_start(member, ssrc) -> None:
-            uid = getattr(member, "id", None)
-            if uid is None:
-                return
-            session.speaking.add(uid)
-            name = getattr(member, "display_name", None) or f"user {uid}"
-            session.sink._users.setdefault(uid, name)
-            await self._broadcast_speaking(session.guild_id, uid, name, True)
-
-        async def _on_speaking_stop(member, ssrc) -> None:
-            uid = getattr(member, "id", None)
-            if uid is None:
-                return
-            session.speaking.discard(uid)
-            name = getattr(member, "display_name", None) or f"user {uid}"
-            await self._broadcast_speaking(session.guild_id, uid, name, False)
-
-        vc = session.vc
-        try:
-            vc.add_listener(_on_speaking_start, name="on_voice_member_speaking_start")
-            vc.add_listener(_on_speaking_stop, name="on_voice_member_speaking_stop")
-        except Exception:
-            logger.exception("Failed to register speaking listeners")
+    async def _speaking_loop(self, session: RecordingSession) -> None:
+        """Diff the packet-activity speaking set every 0.4s and broadcast
+        changes. The sink tracks per-uid packet times — no dependence on
+        library events or the member cache."""
+        while True:
+            await asyncio.sleep(0.4)
+            try:
+                now = time.monotonic()
+                sink = session.sink
+                if sink is None:
+                    return
+                active = {
+                    uid
+                    for uid, t in getattr(sink, "_last_packet_at", {}).items()
+                    if now - t < 0.45 and uid > 0
+                }
+                for uid in sorted(active | set(session.speaking)):
+                    name = getattr(sink, "_users", {}).get(uid, f"user {uid}")
+                    if uid in active and uid not in session.speaking:
+                        session.speaking.add(uid)
+                        await self._broadcast_speaking(session.guild_id, uid, name, True)
+                    elif uid not in active and uid in session.speaking:
+                        session.speaking.discard(uid)
+                        await self._broadcast_speaking(session.guild_id, uid, name, False)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Speaking loop error")
 
     async def _broadcast_speaking(self, guild_id: int, user_id: int, username: str, speaking: bool) -> None:
         if self.hub is None:
@@ -741,7 +766,7 @@ class RecorderService:
 
         processed = session.draft_chunk_cursor
         while True:
-            await asyncio.sleep(2)
+            await asyncio.sleep(1)
             if self.draft_subscribers.get(session.guild_id, 0) <= 0:
                 continue
             if session.vc is None or not session.vc.is_connected():

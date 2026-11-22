@@ -465,3 +465,43 @@ def probe_recording_duration(session_dir: Path) -> float:
     except Exception:
         pass
     return 0.0
+
+
+def normalize_recording_audio(path: Path, timeout: float = 300.0) -> bool:
+    """Post-stop preprocessing in place: high-pass filter against rumble and
+    EBU R128 loudness normalization to a consistent per-speaker target.
+    ffmpeg is required; returns True when the file was rewritten."""
+
+    if not shutil.which("ffmpeg") or not path.is_file() or path.stat().st_size <= 44:
+        return False
+    tmp = path.with_suffix(".norm.tmp.wav")
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-nostdin",
+        "-i",
+        str(path),
+        "-af",
+        "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11",
+        "-ar",
+        str(PCM_RATE),
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+        str(tmp),
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+        if res.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 44:
+            tmp.unlink(missing_ok=True)
+            return False
+        tmp.replace(path)
+        return True
+    except subprocess.TimeoutExpired:
+        tmp.unlink(missing_ok=True)
+        return False
+    except Exception:
+        logger.warning("Failed to normalize %s", path, exc_info=True)
+        tmp.unlink(missing_ok=True)
+        return False

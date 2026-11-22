@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.08.00";
+export const BOT_VERSION = "v3.09.00";
 
 export interface ChangelogBlock {
   version: string;
@@ -16,6 +16,20 @@ export interface ChangelogBlock {
 }
 
 export const CHANGELOG: ChangelogBlock[] = [
+  {
+    version: "v3.09.00",
+    commit: "pending",
+    date: "2026-11-23",
+    title: "Recorder polish: physical graph, live draft quality, pagination and audio preprocessing",
+    points: [
+      "The participant graph is now physical: drag avatars around, co-speech links act as springs pulling people together, soft center gravity returns everything home, the current speaker glows",
+      "The graph shows everyone connected to the voice channel (not only speakers); speaking is derived from packet activity, fixing the never-highlighting vertices",
+      "Live drafts: faster polling (1s), the catch-up no longer re-fires on every poll tick, and pre-recording fields - title, Whisper prompt and a language pin - collapse into the dock once recording starts",
+      "Post-stop audio preprocessing: per-speaker high-pass (80Hz) + EBU R128 loudness normalization (ffmpeg loudnorm) before transcription and compression - quiet and loud microphones end up at the same level",
+      "Recordings library: pagination (10/25/50/100 per page with backend-backed offsets), separate scroll containers for the list and the transcript, and the filters modal rebuilt without overlapping labels",
+      "Dock UX: a single REC/Stop toggle through the left edge (never disabled), playback fixed for the mixed track (?user_id=mixed), durations backfilled for older recordings",
+    ],
+  },
   {
     version: "v3.08.00",
     commit: "pending",

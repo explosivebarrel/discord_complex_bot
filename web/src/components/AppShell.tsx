@@ -329,9 +329,11 @@ export function AppShell({
   back,
   onLogout,
   right,
+  rightTitle = "Player",
   rightBadge,
   dock,
   leftNav,
+  scroll = true,
   children,
 }: {
   me: Me | null;
@@ -340,6 +342,13 @@ export function AppShell({
   back?: boolean;
   onLogout?: () => void;
   /** Optional right column: the player queue sheet on wide screens. */
+  rightTitle?: string;
+  /** Whether the content column scrolls the page (false = the page opts
+      out and manages its own internal scrolls, e.g. the recorder). */
+  scroll?: boolean;
+  /** Header of the right column (overline title). */
+  /** Whether the content column scrolls the page (false = the page opts
+      out and manages its own internal scrolls, e.g. the recorder). */
   right?: ReactNode;
   /** Badge number for the collapsed right rail (queue length). */
   rightBadge?: number;
@@ -456,7 +465,7 @@ export function AppShell({
         >
           <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1.5, flexShrink: 0 }}>
             <Typography variant="overline" sx={{ color: "text.secondary", flex: 1 }}>
-              Player
+              {rightTitle}
             </Typography>
             <Tooltip title="Hide player sidebar">
               <IconButton onClick={() => setRightOpen(false)} aria-label="Hide player sidebar">
@@ -659,12 +668,31 @@ export function AppShell({
             </Box>
           </Box>
 
-          {/* The only page-level scroll container. */}
+          {/* The only page-level scroll container (unless the page opts out
+              and manages internal scrolls itself, e.g. the recorder). */}
           <Box
             component="main"
-            sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: { xs: 1.5, md: 3 }, pb: { xs: 2, md: 3 } }}
+            sx={{
+              flex: 1,
+              minHeight: 0,
+              overflowY: scroll ? "auto" : "hidden",
+              px: { xs: 1.5, md: 3 },
+              pb: { xs: 2, md: 3 },
+              display: scroll ? "block" : "flex",
+              flexDirection: "column",
+            }}
           >
-            <Box sx={{ maxWidth: 1400, mx: "auto" }}>{children}</Box>
+            <Box
+              sx={{
+                maxWidth: 1400,
+                mx: "auto",
+                ...(scroll
+                  ? {}
+                  : { flex: 1, minHeight: 0, width: "100%", display: "flex", flexDirection: "column" }),
+              }}
+            >
+              {children}
+            </Box>
           </Box>
 
           {dock && <Box sx={{ flexShrink: 0 }}>{dock}</Box>}
@@ -708,7 +736,7 @@ export function AppShell({
             >
               <Stack direction="row" spacing={1} sx={{ alignItems: "center", px: 2, pt: 2, pb: 1, flexShrink: 0, pr: 7 }}>
                 <Typography variant="overline" sx={{ color: "text.secondary", flex: 1 }}>
-                  Player
+                  {rightTitle}
                 </Typography>
               </Stack>
               <Box sx={{ flex: 1, minHeight: 0, px: 2, pb: 2 }}>{right}</Box>

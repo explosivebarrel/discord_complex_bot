@@ -153,6 +153,9 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         self._chunk_start_frame: dict[int, int] = {}
         self._in_chunk: dict[int, bool] = {}
         self._last_time: dict[int, float] = {}
+        # Monotonic timestamp of the last decoded packet per uid — the
+        # speaking-indicator source of truth (0.4s activity window).
+        self._last_packet_at: dict[int, float] = {}
         self._chunks_meta: list[dict[str, Any]] = []
 
         # Master concatenated wave files per user (mono 48kHz s16le)
@@ -202,6 +205,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                 return
 
         now = time.monotonic() - self._t0
+        self._last_packet_at[uid] = time.monotonic()
         if uid not in self._files:
             self._users[uid] = name
             self._first_offset[uid] = now

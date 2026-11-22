@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, IconButton, TextField, Tooltip, Typography } from "@mui/material";
+import {
+  Box,
+  Collapse,
+  IconButton,
+  TextField,
+  Tooltip,
+  Typography,
+} from "@mui/material";
 import { useAppTheme } from "../../themes/AppThemeContext";
 import { useGlassIsland } from "../glass/glassRegistry";
 import { surfaceStyle } from "../../themes/buildTheme";
@@ -24,10 +31,30 @@ function bytesLabel(n: number): string {
   return `${n} B`;
 }
 
+const LANGUAGES = [
+  ["", "Auto-detect"],
+  ["ru", "Russian"],
+  ["en", "English"],
+  ["de", "German"],
+  ["fr", "French"],
+  ["ja", "Japanese"],
+  ["uk", "Ukrainian"],
+  ["pl", "Polish"],
+  ["es", "Spanish"],
+] as const;
+
+export type StartPayload = {
+  channelId: string;
+  title?: string;
+  prompt?: string;
+  language?: string;
+};
+
 /**
- * The recorder dock (Liquid Glass, mirrors the player dock): a REC/Stop
- * button protruding through the LEFT edge, a millisecond recording timer,
- * channel + participants, the live-transcript toggle and the session size.
+ * The recorder dock (Liquid Glass, mirrors the player dock): a single
+ * REC/Stop toggle protruding through the LEFT edge, a millisecond timer,
+ * pre-recording fields (title / whisper prompt / language) that collapse
+ * once the recording starts, the live-transcript toggle and session size.
  */
 export function RecorderDock({
   active,
@@ -41,8 +68,7 @@ export function RecorderDock({
   active: RecordingActive | null;
   liveTranscript: boolean;
   onLiveTranscriptToggle: (on: boolean) => void;
-  /** Start with the resolved channel id (my channel or picked one). */
-  onStart: (channelId: string) => void;
+  onStart: (payload: StartPayload) => void;
   onStop: () => void;
   /** Voice channels for the fallback picker (empty = just the hint). */
   channels: { id: string; name: string }[];
@@ -54,12 +80,15 @@ export function RecorderDock({
   const fabRef = useRef<HTMLButtonElement | null>(null);
   const [mounted, setMounted] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [picked, setPicked] = useState("");
+  const [title, setTitle] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [language, setLanguage] = useState("");
   const { glassWebgl, glassTuning } = useAppTheme();
   const fabFrost = glassTuning.fabFrost;
   const fabKind = fabFrost ? "panel" : "lens";
 
   useEffect(() => {
-    // Register after the first commit so the glass scene sees a laid-out node.
     const id = requestAnimationFrame(() => setMounted(true));
     return () => cancelAnimationFrame(id);
   }, []);
@@ -77,15 +106,28 @@ export function RecorderDock({
     glassWebgl && mounted && !fabFrost,
   );
 
-  const startedMs = active ? Date.parse(active.started_at.endsWith("Z") ? active.started_at : `${active.started_at}Z`) : 0;
+  const startedMs = active
+    ? Date.parse(active.started_at.endsWith("Z") ? active.started_at : `${active.started_at}Z`)
+    : 0;
   const timer = recording && startedMs ? elapsedTimer(startedMs, now) : "00:00:00.000";
   const sizeLabel = active ? bytesLabel(active.size_bytes ?? 0) : "0 B";
-  // Idle start target: the viewer's channel, else the picked one from the
-  // fallback dropdown.
-  const [picked, setPicked] = useState("");
   const startChannel = active
     ? active.channel_id
     : (myChannel?.channel_id ?? picked ?? channels[0]?.id ?? "");
+
+  const handleToggle = () => {
+    if (recording) {
+      onStop();
+      return;
+    }
+    if (!startChannel) return;
+    onStart({
+      channelId: startChannel,
+      title: title.trim() || undefined,
+      prompt: prompt.trim() || undefined,
+      language: language || undefined,
+    });
+  };
 
   return (
     <Box
@@ -103,8 +145,68 @@ export function RecorderDock({
         ...(glassWebgl ? { bgcolor: "transparent" } : surfaceStyle(t, t.palette.m3.surfaceContainerLow, "card")),
       })}
     >
-      {/* Content rides above the lens window so text is never distorted. */}
-      <Box sx={{ position: "relative", zIndex: 1, display: "flex", alignItems: "center", gap: { xs: 1.5, md: 2.5 }, minHeight: 56 }}>
+      {/* Pre-recording fields: title / whisper prompt / language. Collapse
+          smoothly once the recording starts. */}
+      <Collapse in={!recording}>
+        <Box
+          sx={{
+            display: "flex",
+            gap: 1.5,
+            flexWrap: "wrap",
+            alignItems: "center",
+            pb: 1.5,
+            pr: { md: 2 },
+          }}
+        >
+          <TextField
+            size="small"
+            fullWidth
+            label="Title"
+            placeholder="Defaults to the channel name"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            sx={{ flex: { xs: "1 1 200px", md: "1 1 260px" } }}
+          />
+          <TextField
+            size="small"
+            fullWidth
+            label="Whisper prompt"
+            placeholder="Names, terms, context…"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            sx={{ flex: { xs: "1 1 200px", md: "2 1 320px" } }}
+          />
+          <TextField
+            select
+            size="small"
+            label="Language"
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+            sx={{ flex: "0 1 160px" }}
+            slotProps={{
+              select: { native: true } as never,
+              inputLabel: { shrink: true },
+            }}
+          >
+            {LANGUAGES.map(([code, label]) => (
+              <option key={code || "auto"} value={code}>
+                {label}
+              </option>
+            ))}
+          </TextField>
+        </Box>
+      </Collapse>
+
+      <Box
+        sx={{
+          position: "relative",
+          zIndex: 1,
+          display: "flex",
+          alignItems: "center",
+          gap: { xs: 1.5, md: 2.5 },
+          minHeight: 56,
+        }}
+      >
         {/* Timer is the centerpiece of the dock. */}
         <Typography
           sx={{
@@ -156,7 +258,6 @@ export function RecorderDock({
             ))}
           </TextField>
         )}
-        {/* Channel + participants + disk size. */}
         <Box sx={{ display: { xs: "none", md: "flex" }, flexDirection: "column", alignItems: "flex-end", gap: 0.25 }}>
           <Typography variant="body2" sx={{ display: "flex", alignItems: "center", gap: 0.5, color: "text.secondary" }}>
             <MsIcon name="graphic_eq" fontSize={16} />
@@ -167,7 +268,6 @@ export function RecorderDock({
             {sizeLabel} on disk
           </Typography>
         </Box>
-        {/* Live transcript toggle. */}
         <Tooltip title={liveTranscript ? "Live transcript on" : "Live transcript off"}>
           <IconButton
             onClick={() => onLiveTranscriptToggle(!liveTranscript)}
@@ -182,33 +282,16 @@ export function RecorderDock({
             <MsIcon name={liveTranscript ? "subtitles" : "subtitles_off"} fontSize={22} />
           </IconButton>
         </Tooltip>
-        {/* Stop while recording. */}
-        {recording && (
-          <Tooltip title="Stop recording">
-            <IconButton
-              onClick={onStop}
-              aria-label="Stop recording"
-              sx={{
-                width: 44,
-                height: 44,
-                borderRadius: "50%",
-                color: "error.main",
-                bgcolor: "rgba(255,0,0,0.08)",
-                "&:hover": { bgcolor: "rgba(255,0,0,0.15)" },
-              }}
-            >
-              <MsIcon name="stop" fontSize={24} />
-            </IconButton>
-          </Tooltip>
-        )}
       </Box>
-      {/* The REC button protrudes through the LEFT edge of the dock. */}
-      <Tooltip title={recording ? "Recording…" : "Start recording"}>
+      {/* The single toggle button protrudes through the LEFT edge: mic to
+          start, red square to stop. Never disabled — always responsive. */}
+      <Tooltip
+        title={recording ? "Stop recording" : startChannel ? "Start recording" : "Pick a voice channel first"}
+      >
         <IconButton
           ref={fabRef}
-          onClick={recording ? undefined : () => onStart(startChannel)}
-          disabled={recording}
-          aria-label={recording ? "Recording" : "Start recording"}
+          onClick={handleToggle}
+          aria-label={recording ? "Stop recording" : "Start recording"}
           sx={(t) => ({
             position: "absolute",
             left: -28,
@@ -218,8 +301,6 @@ export function RecorderDock({
             height: 60,
             borderRadius: "999px",
             zIndex: 2,
-            // Same treatment as the player's play FAB (glass lens or frost
-            // panel, primary tint), just protruding through the left edge.
             ...(fabFrost
               ? {
                   backdropFilter: `blur(${glassTuning.fabBlur ?? 12}px) saturate(1.4)`,
@@ -227,13 +308,12 @@ export function RecorderDock({
                   border: `1px solid ${t.surface.neonBorder ?? "rgba(255,255,255,.2)"}`,
                 }
               : {}),
-            color: recording ? "error.main" : t.palette.primary.contrastText,
-            "&:hover": recording
-              ? {}
-              : { transform: "translateY(-50%) scale(1.06)" },
-            ...(glassWebgl || fabFrost
-              ? { bgcolor: recording ? t.palette.error.main : glassTuning.lensTint }
-              : { bgcolor: recording ? t.palette.error.main : t.palette.primary.main }),
+            ...(recording
+              ? { bgcolor: t.palette.error.main, color: t.palette.error.contrastText }
+              : { bgcolor: t.palette.primary.main, color: t.palette.primary.contrastText }),
+            "&:hover": {
+              transform: "translateY(-50%) scale(1.06)",
+            },
           })}
         >
           {recording ? (

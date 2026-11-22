@@ -61,6 +61,9 @@ class Config:
     wav_retention_days: int = 7
     recording_max_hours: int = 6
     recording_min_disk_mb: int = 2048
+    # Spectral noise reduction (post-stop, optional): heavy on CPU and can
+    # add artifacts; off by default.
+    record_denoise: bool = False
     # Optional web analytics (e.g. Umami)
     analytics_url: str = ""
     analytics_website_id: str = ""

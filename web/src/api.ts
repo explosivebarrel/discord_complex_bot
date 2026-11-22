@@ -774,11 +774,11 @@ export const api = {
       handle<RecordingActive | null>(r),
     ),
 
-  recordingStart: (guildId: string, channelId: string, title?: string) =>
+  recordingStart: (guildId: string, channelId: string, title?: string, prompt?: string, language?: string) =>
     fetch(`/api/guilds/${guildId}/recordings/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channel_id: channelId, title }),
+      body: JSON.stringify({ channel_id: channelId, title, prompt, language }),
     }).then((r) => handle<VoiceRecordingInfo>(r)),
 
   recordingStop: (guildId: string) =>

@@ -15,6 +15,7 @@ import {
   FormControlLabel,
   IconButton,
   InputAdornment,
+  Pagination,
   ListItemButton,
   ListItemText,
   Switch,
@@ -77,7 +78,7 @@ function RecordTab({
   speaking: Set<string>;
   liveTranscript: boolean;
   onLiveTranscriptToggle: (on: boolean) => void;
-  onStart: (channelId: string) => void;
+  onStart: (payload: { channelId: string; title?: string; prompt?: string; language?: string }) => void;
   onStop: () => void;
 }) {
   const { data: myChannel } = useQuery({
@@ -92,7 +93,7 @@ function RecordTab({
   });
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, height: "100%", overflow: "hidden" }}>
       {active ? (
         <ParticipantGraph active={active} speaking={speaking} />
       ) : (
@@ -135,14 +136,29 @@ function RecordingsTab({
   filters: RecordingFilters;
   onFiltersChange: (f: RecordingFilters) => void;
 }) {
-  const { data, isPending } = useRecordings(guildId, filters);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const listQuery = useMemo(
+    () => ({ ...filters, limit: pageSize, offset: (page - 1) * pageSize }),
+    [filters, page, pageSize],
+  );
+  const { data, isPending } = useRecordings(guildId, listQuery);
   const [selected, setSelected] = useState<number | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const recordings = data?.recordings ?? [];
+  const total = data?.total ?? 0;
   // Narrow screens show either the list or the player view, never both.
   const isNarrow = useMediaQuery((t: Theme) => t.breakpoints.down("lg"));
   const showList = !isNarrow || selected === null;
   const showPlayer = !isNarrow || selected !== null;
+
+  const applyFilters = useCallback(
+    (f: RecordingFilters) => {
+      onFiltersChange(f);
+      setPage(1);
+    },
+    [onFiltersChange],
+  );
 
   // Group by day for the markers.
   const groups = useMemo(() => {
@@ -156,7 +172,7 @@ function RecordingsTab({
   }, [recordings]);
 
   return (
-    <Box sx={{ display: "flex", alignItems: "stretch", flex: 1, minHeight: 0, gap: 1.5, p: 1 }}>
+    <Box sx={{ display: "flex", alignItems: "stretch", flex: 1, minHeight: 0, height: "100%", overflow: "hidden", gap: 1.5, p: 1 }}>
       {showPlayer && (
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         {isNarrow && (
@@ -181,7 +197,9 @@ function RecordingsTab({
             fullWidth
             placeholder="Search recordings…"
             value={filters.search ?? ""}
-            onChange={(e) => onFiltersChange({ ...filters, search: e.target.value || undefined })}
+            onChange={(e) => {
+              applyFilters({ ...filters, search: e.target.value || undefined });
+            }}
             slotProps={{
               input: {
                 startAdornment: (
@@ -229,6 +247,33 @@ function RecordingsTab({
                 ))}
               </Box>
             ))}
+        </Box>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+          <TextField
+            select
+            size="small"
+            label="Per page"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+            sx={{ width: 130 }}
+            slotProps={{ select: { native: true } as never, inputLabel: { shrink: true } }}
+          >
+            {[10, 25, 50, 100].map((n) => (
+              <option key={n} value={n}>
+                {n} per page
+              </option>
+            ))}
+          </TextField>
+          <Pagination
+            count={Math.max(1, Math.ceil(total / pageSize))}
+            page={page}
+            onChange={(_, p) => setPage(p)}
+            size="small"
+            color="primary"
+          />
         </Box>
       </Box>
       )}
@@ -281,11 +326,13 @@ function RecordingsFiltersModal({
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>Filters</DialogTitle>
       <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+        <Typography variant="overline" sx={{ color: "text.secondary" }}>
+          Date range
+        </Typography>
         <Box sx={{ display: "flex", gap: 2 }}>
           <TextField
             size="small"
             type="date"
-            label="From"
             fullWidth
             value={local.started_after?.slice(0, 10) ?? ""}
             onChange={(e) =>
@@ -296,7 +343,6 @@ function RecordingsFiltersModal({
           <TextField
             size="small"
             type="date"
-            label="To"
             fullWidth
             value={local.started_before?.slice(0, 10) ?? ""}
             onChange={(e) =>
@@ -305,11 +351,14 @@ function RecordingsFiltersModal({
             slotProps={{ inputLabel: { shrink: true } }}
           />
         </Box>
+        <Typography variant="overline" sx={{ color: "text.secondary" }}>
+          Duration (seconds)
+        </Typography>
         <Box sx={{ display: "flex", gap: 2 }}>
           <TextField
             size="small"
             type="number"
-            label="Min duration (s)"
+            placeholder="min"
             fullWidth
             value={local.min_duration_s ?? ""}
             onChange={(e) => setLocal({ ...local, min_duration_s: e.target.value ? Number(e.target.value) : undefined })}
@@ -317,16 +366,18 @@ function RecordingsFiltersModal({
           <TextField
             size="small"
             type="number"
-            label="Max duration (s)"
+            placeholder="max"
             fullWidth
             value={local.max_duration_s ?? ""}
             onChange={(e) => setLocal({ ...local, max_duration_s: e.target.value ? Number(e.target.value) : undefined })}
           />
         </Box>
+        <Typography variant="overline" sx={{ color: "text.secondary" }}>
+          Status
+        </Typography>
         <TextField
           size="small"
           select
-          label="Status"
           value={local.status ?? ""}
           onChange={(e) => setLocal({ ...local, status: e.target.value || undefined })}
           slotProps={{ select: { native: true } as never }}
@@ -338,10 +389,12 @@ function RecordingsFiltersModal({
           <option value="transcribing">Transcribing</option>
           <option value="recording">Recording</option>
         </TextField>
+        <Typography variant="overline" sx={{ color: "text.secondary" }}>
+          Participant (user id)
+        </Typography>
         <TextField
           size="small"
           type="number"
-          label="Participant user id"
           value={local.participant ?? ""}
           onChange={(e) => setLocal({ ...local, participant: e.target.value ? e.target.value : undefined })}
         />
@@ -447,14 +500,17 @@ export function RecorderPage() {
   );
   useRecorderEvents(gid, onRecorderEvent);
 
-  // Catch-up when the toggle turns on (or the recording id changes).
+  // Catch-up when the toggle turns on (or the recording id changes). The
+  // recording id is a primitive dep on purpose: the active snapshot object
+  // is refreshed by polling and would re-trigger this every 3 seconds.
+  const activeId = active?.recording_id ?? null;
   useEffect(() => {
-    if (!liveTranscript || !active) return;
+    if (!liveTranscript || activeId === null) return;
     let cancelled = false;
     (async () => {
       try {
         const data = await import("../api").then((m) =>
-          m.api.recordingDraft(gid, active.recording_id, draftSeqRef.current),
+          m.api.recordingDraft(gid, activeId, draftSeqRef.current),
         );
         if (!cancelled && data.segments.length) {
           setDrafts((prev) => [...prev, ...data.segments]);
@@ -467,7 +523,7 @@ export function RecorderPage() {
     return () => {
       cancelled = true;
     };
-  }, [liveTranscript, active, gid]);
+  }, [liveTranscript, activeId, gid]);
 
   // Per-viewer opt-in for the server-side draft pipeline.
   useEffect(() => {
@@ -514,7 +570,7 @@ export function RecorderPage() {
 
   if (loading) {
     return (
-      <AppShell me={me} back title="Recorder" leftNav={recorderNav}>
+      <AppShell me={me} back title="Recorder" leftNav={recorderNav} scroll={false} rightTitle="Recorder">
         <CardSkeleton />
       </AppShell>
     );
@@ -541,7 +597,7 @@ export function RecorderPage() {
           speaking={speaking}
           liveTranscript={liveTranscript}
           onLiveTranscriptToggle={setLiveTranscript}
-          onStart={(channelId) => startMutation.mutate({ channelId })}
+          onStart={(payload) => startMutation.mutate(payload)}
           onStop={() => stopMutation.mutate()}
         />
       ) : (
