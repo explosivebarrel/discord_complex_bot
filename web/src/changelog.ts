@@ -18,7 +18,7 @@ export interface ChangelogBlock {
 export const CHANGELOG: ChangelogBlock[] = [
   {
     version: "v3.09.00",
-    commit: "pending",
+    commit: "ff0ae3c",
     date: "2026-11-23",
     title: "Recorder polish: physical graph, live draft quality, pagination and audio preprocessing",
     points: [
