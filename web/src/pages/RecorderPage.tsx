@@ -150,6 +150,9 @@ function RecordingsTab({
 
   return (
     <Box sx={{ display: "flex", alignItems: "stretch", flex: 1, minHeight: 0, gap: 1.5, p: 1 }}>
+      <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <RecorderRightPanel guildId={guildId} selectedId={selected} recordings={recordings} />
+      </Box>
       <Box sx={{ width: { xs: "100%", lg: 380 }, flexShrink: 0, display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
         <Box sx={{ display: "flex", gap: 1 }}>
           <TextField
@@ -207,9 +210,7 @@ function RecordingsTab({
             ))}
         </Box>
       </Box>
-      <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-        <RecorderRightPanel guildId={guildId} selectedId={selected} recordings={recordings} />
-      </Box>
+
       <RecordingsFiltersModal
         open={filtersOpen}
         filters={filters}
@@ -368,7 +369,7 @@ function RecorderRightPanel({
     return (
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", p: 3 }}>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Select a recording on the left to open its transcript and audio.
+          Select a recording on the right to open its transcript and audio.
         </Typography>
       </Box>
     );
