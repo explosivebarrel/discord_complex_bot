@@ -165,6 +165,7 @@ async def recording_details(
     user: CurrentUser = Depends(section),
     db: Database = Depends(get_db),
     config: Config = Depends(get_config),
+    bot: Any = Depends(get_bot),
 ) -> dict[str, Any]:
     recording = await db.get_recording(recording_id, guild_id)
     if recording is None:
@@ -185,7 +186,19 @@ async def recording_details(
             speakers.setdefault(uid, f"user {uid}")
         except ValueError:
             pass
-    recording["speakers"] = [{"user_id": uid, "username": name} for uid, name in speakers.items()]
+    # Resolve raw fallback names against the guild member cache — files on
+    # disk carry user ids, and interrupted recordings have no transcript.
+    guild = bot.get_guild(guild_id) if bot else None
+    resolved: list[dict[str, Any]] = []
+    for uid, name in speakers.items():
+        member = guild.get_member(uid) if guild else None
+        resolved.append({
+            "user_id": uid,
+            "username": name if not name.startswith("user ") and member is None
+            else (member.display_name if member else name),
+            "avatar_url": member.display_avatar.url if member else None,
+        })
+    recording["speakers"] = resolved
     recording["has_mixed_audio"] = (directory / "mixed.opus").is_file() or (directory / "mixed.wav").is_file()
     return recording
 

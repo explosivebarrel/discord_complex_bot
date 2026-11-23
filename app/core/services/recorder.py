@@ -420,19 +420,39 @@ class RecorderService:
         if not speaker_files:
             raise RecordingError("No speaker audio files found on disk.")
 
+        # Resolve real names from the existing transcript so a re-run never
+        # replaces them with "user <id>" placeholders.
+        existing = await self.db.get_segments(recording_id)
+        resolved = await self._resolve_speaker_names(guild_id, speaker_files, existing)
         session = RecordingSession(
             recording_id=recording_id,
             guild_id=guild_id,
             channel_id=row["channel_id"],
             started_by=row["started_by"],
             speaker_files=speaker_files,
-            usernames={uid: f"user {uid}" for uid in speaker_files},
+            usernames=resolved,
             prompt=row.get("prompt", "") or "",
             language=row.get("language", "") or "",
         )
 
         self._enqueue(session)
         return await self.db.get_recording(recording_id, guild_id)
+
+    async def _resolve_speaker_names(
+        self, guild_id: int, speaker_files: dict[int, Path], existing_segments: list[dict[str, Any]]
+    ) -> dict[int, str]:
+        """Real display names for speaker files: transcript first, then the
+        guild member cache — raw "user <id>" placeholders are last resort."""
+        names: dict[int, str] = {}
+        for seg in existing_segments:
+            names.setdefault(seg["user_id"], seg.get("username") or "")
+        guild = getattr(self.bot, "get_guild", lambda _gid: None)(guild_id)
+        for uid in speaker_files:
+            if names.get(uid):
+                continue
+            member = guild.get_member(uid) if guild else None
+            names[uid] = member.display_name if member else f"user {uid}"
+        return names
 
     async def retranscribe_range(
         self,

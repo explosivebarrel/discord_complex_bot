@@ -2,7 +2,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import {
   Box,
   Button,
-  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -227,7 +226,7 @@ export function TranscriptPanel({
   guildId: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
-  const [speakers, setSpeakers] = useState<{ id: string; name: string }[]>([]);
+  const [speakers, setSpeakers] = useState<{ id: string; name: string; avatar_url?: string | null }[]>([]);
   const [track, setTrack] = useState("mixed");
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -266,11 +265,19 @@ export function TranscriptPanel({
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [activeIdx]);
 
-  // Derive the speaker list from the transcript.
+  // Derive the speaker list from the transcript + recording metadata.
   useEffect(() => {
-    const map = new Map<string, string>();
-    segments.forEach((s) => map.set(String(s.user_id), s.username || `user ${s.user_id}`));
-    setSpeakers([...map.entries()].map(([id, name]) => ({ id, name })));
+    const map = new Map<string, { name: string; avatar_url?: string | null }>();
+    for (const sp of recording.speakers ?? []) {
+      map.set(String(sp.user_id), { name: sp.username, avatar_url: sp.avatar_url ?? null });
+    }
+    segments.forEach((s) => {
+      const uid = String(s.user_id);
+      if (!map.has(uid)) map.set(uid, { name: s.username || `user ${uid}`, avatar_url: null });
+    });
+    setSpeakers(
+      [...map.entries()].map(([id, v]) => ({ id, name: v.name, avatar_url: v.avatar_url })),
+    );
     setScope([0, 1]);
     setCurrentTime(0);
   }, [segments, recording.id]);
@@ -365,18 +372,25 @@ export function TranscriptPanel({
           </Typography>
           <Box sx={{ flex: 1 }} />
           {speakers.length > 1 && (
-            <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
-              <Chip size="small" label="Mixed" color={track === "mixed" ? "primary" : "default"} onClick={() => setTrack("mixed")} />
+            <TextField
+              select
+              size="small"
+              value={track}
+              onChange={(e) => setTrack(e.target.value)}
+              label="Track"
+              sx={{ minWidth: 200 }}
+              slotProps={{
+                select: { native: true } as never,
+                inputLabel: { shrink: true },
+              }}
+            >
+              <option value="mixed">🔊 Mixed track</option>
               {speakers.map((sp) => (
-                <Chip
-                  key={sp.id}
-                  size="small"
-                  label={sp.name}
-                  color={track === sp.id ? "primary" : "default"}
-                  onClick={() => setTrack(sp.id)}
-                />
+                <option key={sp.id} value={sp.id}>
+                  🎙 {sp.name}
+                </option>
               ))}
-            </Box>
+            </TextField>
           )}
         </Box>
         <audio

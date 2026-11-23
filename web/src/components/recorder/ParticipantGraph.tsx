@@ -80,6 +80,21 @@ export function ParticipantGraph({
     }
   }, [speaking]);
 
+  // All rendered pairs with their spring weight: base 1 for every pair,
+  // plus the accumulated co-speech weight on top.
+  const springWeights = () => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < participants.length; i += 1) {
+      for (let j = i + 1; j < participants.length; j += 1) {
+        map.set(pairKey(participants[i].user_id, participants[j].user_id), 1);
+      }
+    }
+    for (const [key, weight] of edgesRef.current) {
+      map.set(key, 1 + weight);
+    }
+    return map;
+  };
+
   // The physics + paint loop.
   useEffect(() => {
     let raf = 0;
@@ -87,9 +102,9 @@ export function ParticipantGraph({
     let decay = 0;
 
     const paint = () => {
-      // Lines between current node positions.
-      for (const [key, weight] of edgesRef.current) {
-        const line = lineRefs.current.get(key);
+      // Paint every rendered line: base edges (all pairs, faint) and
+      // co-speech springs (weight > 0, thicker and brighter).
+      for (const [key, line] of lineRefs.current) {
         const [a, b] = key.split("|");
         const pa = posRef.current.get(a);
         const pb = posRef.current.get(b);
@@ -98,8 +113,9 @@ export function ParticipantGraph({
         line.setAttribute("y1", String(pa.y));
         line.setAttribute("x2", String(pb.x));
         line.setAttribute("y2", String(pb.y));
-        line.setAttribute("stroke-width", String(Math.min(1 + weight * 0.6, 5)));
-        line.setAttribute("opacity", String(Math.min(0.22 + weight * 0.07, 0.9)));
+        const weight = edgesRef.current.get(key) ?? 0;
+        line.setAttribute("stroke-width", String(Math.min(1.5 + weight * 0.6, 5)));
+        line.setAttribute("opacity", String(Math.min(0.3 + weight * 0.07, 0.9)));
       }
       // Node positions + speaking glow.
       for (const [uid, node] of nodeRefs.current) {
@@ -122,8 +138,9 @@ export function ParticipantGraph({
       const arr = [...pos.entries()];
       const dragging = dragRef.current?.uid;
 
-      // Spring forces along co-speech edges.
-      for (const [key, weight] of edgesRef.current) {
+      // Spring forces along all pairs (base springs keep the graph
+      // connected; co-speech weight makes them stiffer).
+      for (const [key, weight] of springWeights()) {
         const [a, b] = key.split("|");
         const pa = pos.get(a);
         const pb = pos.get(b);
