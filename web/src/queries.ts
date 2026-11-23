@@ -223,6 +223,25 @@ export function useRetranscribeRange(guildId: string) {
   });
 }
 
+export function useRetranscribeRecording(guildId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...body
+    }: {
+      id: number;
+      language?: string;
+      prompt?: string;
+    }) => api.retranscribeRecording(guildId, id, body),
+    onSuccess: (_, variables) => {
+      qc.invalidateQueries({ queryKey: ["recordings", guildId] });
+      qc.invalidateQueries({ queryKey: ["recording-transcript", guildId, variables.id] });
+      qc.invalidateQueries({ queryKey: ["recording-peaks", guildId, variables.id] });
+    },
+  });
+}
+
 
 export function useGuildSettings(guildId: string) {
   return useQuery({

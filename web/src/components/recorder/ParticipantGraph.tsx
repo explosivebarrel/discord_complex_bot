@@ -4,8 +4,7 @@ import { alpha, useTheme } from "@mui/material/styles";
 import type { RecordingActive } from "../../api";
 
 const NODE_R = 30;
-const SPRING_LEN = 180;
-const DAMP = 0.92;
+const DAMP = 0.93;
 const EDGE_DECAY = 0.2;
 
 function pairKey(a: string, b: string): string {
@@ -22,16 +21,64 @@ type DragState = {
   vy: number;
 };
 
+interface PlanarEdge {
+  key: string;
+  a: string;
+  b: string;
+  restLen: number;
+}
+
+/**
+ * Generates a planar graph topology on N vertices arranged in a circle:
+ * 1. An outer ring cycle (i <-> (i+1)%n) with rest length = chord distance.
+ * 2. Planar chord triangulation chords without edge crossings.
+ */
+function buildPlanarTopology(ids: string[], radius: number): PlanarEdge[] {
+  const n = ids.length;
+  if (n <= 1) return [];
+  if (n === 2) {
+    const rest = Math.max(radius * 1.5, NODE_R * 2 + 35);
+    return [{ key: pairKey(ids[0], ids[1]), a: ids[0], b: ids[1], restLen: rest }];
+  }
+
+  const edges: PlanarEdge[] = [];
+  const added = new Set<string>();
+
+  const addEdge = (i: number, j: number) => {
+    const key = pairKey(ids[i], ids[j]);
+    if (added.has(key)) return;
+    added.add(key);
+    const angularDiff = Math.min(Math.abs(i - j), n - Math.abs(i - j));
+    const chord = 2 * radius * Math.sin((angularDiff * Math.PI) / n);
+    const restLen = Math.max(chord, NODE_R * 2 + 25);
+    edges.push({ key, a: ids[i], b: ids[j], restLen });
+  };
+
+  // 1. Outer cycle C_n
+  for (let i = 0; i < n; i += 1) {
+    addEdge(i, (i + 1) % n);
+  }
+
+  // 2. Planar triangulation chords from node 0 (fan triangulation guarantees zero edge crossings)
+  if (n >= 4) {
+    for (let i = 2; i <= n - 2; i += 1) {
+      addEdge(0, i);
+    }
+  }
+
+  return edges;
+}
+
 /**
  * Physical interaction graph of the live call:
  * - Real Hooke's law springs with inertia and fling momentum
- * - Collision repulsion preventing avatars from sticking together
- * - High-contrast visible edges with active neon glow during speech
+ * - Planar triangulation without crossing edges
+ * - Dynamically expands to fill all available space above the dock
+ * - Soft center gravitational anchor and anti-overlap collision repulsion
  */
 export function ParticipantGraph({
   active,
   speaking,
-  size = 460,
 }: {
   active: RecordingActive;
   /** Current speaking user ids (kept by the parent from WS events). */
@@ -41,7 +88,6 @@ export function ParticipantGraph({
   const theme = useTheme();
   const participants = active.participants;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
   const lineRefs = useRef<Map<string, SVGLineElement | null>>(new Map());
   const nodeRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const posRef = useRef<Map<string, P>>(new Map());
@@ -49,20 +95,51 @@ export function ParticipantGraph({
   const dragRef = useRef<DragState | null>(null);
   const speakingRef = useRef(speaking);
   speakingRef.current = speaking;
-  const [, setTick] = useState(0);
+  const [bounds, setBounds] = useState({ width: 600, height: 400 });
 
-  const idsKey = participants.map((p) => p.user_id).join(",");
+  // Measure container size to dynamically fill full width and height
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 50 && height > 50) {
+          setBounds({ width: Math.round(width), height: Math.round(height) });
+        }
+      }
+    });
+    ro.observe(el);
+    if (el.clientWidth > 50 && el.clientHeight > 50) {
+      setBounds({ width: el.clientWidth, height: el.clientHeight });
+    }
+    return () => ro.disconnect();
+  }, []);
 
-  // Initialize positions for new nodes in a circular formation around center.
+  const ids = useMemo(() => participants.map((p) => p.user_id), [participants]);
+  const idsKey = ids.join(",");
+
+  const radius = useMemo(() => {
+    const minDim = Math.min(bounds.width, bounds.height);
+    return Math.max(100, Math.min(minDim * 0.28, 220));
+  }, [bounds.width, bounds.height]);
+
+  const planarEdges = useMemo(() => {
+    return buildPlanarTopology(ids, radius);
+  }, [ids, radius]);
+
+  // Initialize or re-center positions for nodes in a circle around center
   useEffect(() => {
     const pos = posRef.current;
-    const cx = size / 2;
-    const cy = size / 2;
+    const cx = bounds.width / 2;
+    const cy = bounds.height / 2;
     const n = Math.max(participants.length, 1);
+
     participants.forEach((p, idx) => {
-      if (!pos.has(p.user_id)) {
+      const existing = pos.get(p.user_id);
+      if (!existing) {
         const angle = (idx / n) * Math.PI * 2 - Math.PI / 2;
-        const initR = n === 1 ? 0 : Math.min(130, size * 0.28);
+        const initR = n === 1 ? 0 : radius;
         pos.set(p.user_id, {
           x: cx + initR * Math.cos(angle),
           y: cy + initR * Math.sin(angle),
@@ -71,17 +148,17 @@ export function ParticipantGraph({
         });
       }
     });
+
     for (const uid of [...pos.keys()]) {
       if (!participants.some((p) => p.user_id === uid)) pos.delete(uid);
     }
-    setTick((t) => t + 1);
-  }, [idsKey, participants, size]);
+  }, [idsKey, participants, bounds.width, bounds.height, radius]);
 
   // Co-speech springs: strengthen edges when speakers are active
   useEffect(() => {
-    const ids = [...speaking];
-    if (ids.length >= 1 && participants.length >= 2) {
-      for (const speakerId of ids) {
+    const activeSpeakers = [...speaking];
+    if (activeSpeakers.length >= 1 && participants.length >= 2) {
+      for (const speakerId of activeSpeakers) {
         for (const p of participants) {
           if (p.user_id !== speakerId) {
             const key = pairKey(speakerId, p.user_id);
@@ -92,21 +169,7 @@ export function ParticipantGraph({
     }
   }, [speaking, participants]);
 
-  // All rendered pairs with their spring weight
-  const springWeights = () => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < participants.length; i += 1) {
-      for (let j = i + 1; j < participants.length; j += 1) {
-        map.set(pairKey(participants[i].user_id, participants[j].user_id), 1);
-      }
-    }
-    for (const [key, weight] of edgesRef.current) {
-      map.set(key, 1 + weight);
-    }
-    return map;
-  };
-
-  // The physics + paint loop with real Hooke springs and fling inertia
+  // The physics + paint loop with Hooke's Law springs and fling inertia
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
@@ -153,7 +216,7 @@ export function ParticipantGraph({
         node.style.boxShadow = isSpeaking
           ? `0 0 20px ${theme.palette.primary.main}, inset 0 0 10px ${alpha(theme.palette.primary.main, 0.5)}`
           : "0 4px 12px rgba(0,0,0,0.3)";
-        node.style.opacity = isSpeaking ? "1" : "0.88";
+        node.style.opacity = isSpeaking ? "1" : "0.92";
       }
     };
 
@@ -161,48 +224,49 @@ export function ParticipantGraph({
       const dt = Math.min((now - last) / 1000, 0.04);
       last = now;
       const pos = posRef.current;
-      const cx = size / 2;
-      const cy = size / 2;
+      const cx = bounds.width / 2;
+      const cy = bounds.height / 2;
       const arr = [...pos.entries()];
       const draggingUid = dragRef.current?.uid;
 
-      // 1. Hooke's Law Spring forces between connected pairs
-      for (const [key, weight] of springWeights()) {
-        const [a, b] = key.split("|");
-        const pa = pos.get(a);
-        const pb = pos.get(b);
+      // 1. Hooke's Law Spring forces between connected planar edges: F = -k * (dist - L0)
+      for (const edge of planarEdges) {
+        const pa = pos.get(edge.a);
+        const pb = pos.get(edge.b);
         if (!pa || !pb) continue;
         const dx = pb.x - pa.x;
         const dy = pb.y - pa.y;
         const dist = Math.max(Math.hypot(dx, dy), 1);
-        const delta = dist - SPRING_LEN;
-        const springK = 3.6 + weight * 1.0;
+        const delta = dist - edge.restLen;
+        const weight = edgesRef.current.get(edge.key) ?? 0;
+        const springK = 4.2 + weight * 1.2;
         const f = (delta / dist) * springK * dt;
 
-        if (draggingUid !== a) {
+        if (draggingUid !== edge.a) {
           pa.vx += dx * f;
           pa.vy += dy * f;
         }
-        if (draggingUid !== b) {
+        if (draggingUid !== edge.b) {
           pb.vx -= dx * f;
           pb.vy -= dy * f;
         }
       }
 
-      // 2. Pairwise collision repulsion and soft center gravity
+      // 2. Center gravity anchor & anti-collision repulsion
       for (const [uid, p] of arr) {
         if (draggingUid !== uid) {
-          // Soft Hooke gravity toward center
+          // Soft Hooke anchor pulling back toward screen center
           const dxc = cx - p.x;
           const dyc = cy - p.y;
           const dc = Math.hypot(dxc, dyc);
-          if (dc > 20) {
-            p.vx += (dxc / dc) * Math.min(dc * 0.8, 35) * dt;
-            p.vy += (dyc / dc) * Math.min(dc * 0.8, 35) * dt;
+          if (dc > 10) {
+            const centerK = 0.75;
+            p.vx += (dxc / dc) * Math.min(dc * centerK, 60) * dt;
+            p.vy += (dyc / dc) * Math.min(dc * centerK, 60) * dt;
           }
         }
 
-        // Anti-overlap repulsion (Hooke push when dist < 2 * NODE_R + 20 = 80px)
+        // Anti-overlap repulsion (Hooke push when dist < 2 * NODE_R + 25 = 85px)
         const minDist = NODE_R * 2 + 25;
         for (const [otherUid, q] of arr) {
           if (otherUid === uid) continue;
@@ -210,7 +274,7 @@ export function ParticipantGraph({
           const dy = p.y - q.y;
           const dist = Math.max(Math.hypot(dx, dy), 1);
           if (dist < minDist) {
-            const push = ((minDist - dist) / dist) * 120 * dt;
+            const push = ((minDist - dist) / dist) * 140 * dt;
             if (draggingUid !== uid) {
               p.vx += dx * push;
               p.vy += dy * push;
@@ -229,19 +293,19 @@ export function ParticipantGraph({
         p.y += p.vy * dt;
 
         // Soft canvas boundary reflection
-        const pad = NODE_R + 8;
+        const pad = NODE_R + 10;
         if (p.x < pad) {
           p.x = pad;
           p.vx = -p.vx * 0.5;
-        } else if (p.x > size - pad) {
-          p.x = size - pad;
+        } else if (p.x > bounds.width - pad) {
+          p.x = bounds.width - pad;
           p.vx = -p.vx * 0.5;
         }
         if (p.y < pad) {
           p.y = pad;
           p.vy = -p.vy * 0.5;
-        } else if (p.y > size - pad) {
-          p.y = size - pad;
+        } else if (p.y > bounds.height - pad) {
+          p.y = bounds.height - pad;
           p.vy = -p.vy * 0.5;
         }
       }
@@ -264,22 +328,7 @@ export function ParticipantGraph({
 
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [size, theme, idsKey]);
-
-  // Base edges between all participants
-  const baseEdges = useMemo(() => {
-    const list: { key: string; a: string; b: string }[] = [];
-    for (let i = 0; i < participants.length; i += 1) {
-      for (let j = i + 1; j < participants.length; j += 1) {
-        list.push({
-          key: pairKey(participants[i].user_id, participants[j].user_id),
-          a: participants[i].user_id,
-          b: participants[j].user_id,
-        });
-      }
-    }
-    return list;
-  }, [participants]);
+  }, [bounds, planarEdges, theme]);
 
   // Pointer drag with momentum and velocity tracking for throw inertia
   const onNodePointerDown = (uid: string) => (e: React.PointerEvent<HTMLDivElement>) => {
@@ -288,9 +337,8 @@ export function ParticipantGraph({
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
-    const scale = size / rect.width;
-    const px = (e.clientX - rect.left) * scale;
-    const py = (e.clientY - rect.top) * scale;
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
 
     dragRef.current = {
       uid,
@@ -309,25 +357,24 @@ export function ParticipantGraph({
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
-    const scale = size / rect.width;
-    const px = (e.clientX - rect.left) * scale;
-    const py = (e.clientY - rect.top) * scale;
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
     const now = performance.now();
     const dt = Math.max((now - drag.lastT) / 1000, 0.005);
 
     // Compute instantaneous drag velocity (momentum)
     const instVx = (px - drag.lastX) / dt;
     const instVy = (py - drag.lastY) / dt;
-    drag.vx = drag.vx * 0.4 + instVx * 0.6;
-    drag.vy = drag.vy * 0.4 + instVy * 0.6;
+    drag.vx = drag.vx * 0.35 + instVx * 0.65;
+    drag.vy = drag.vy * 0.35 + instVy * 0.65;
     drag.lastX = px;
     drag.lastY = py;
     drag.lastT = now;
 
     const p = posRef.current.get(uid);
     if (p) {
-      p.x = Math.min(Math.max(px, NODE_R + 8), size - NODE_R - 8);
-      p.y = Math.min(Math.max(py, NODE_R + 8), size - NODE_R - 8);
+      p.x = Math.min(Math.max(px, NODE_R + 8), bounds.width - NODE_R - 8);
+      p.y = Math.min(Math.max(py, NODE_R + 8), bounds.height - NODE_R - 8);
       p.vx = 0;
       p.vy = 0;
     }
@@ -339,8 +386,8 @@ export function ParticipantGraph({
       const p = posRef.current.get(drag.uid);
       if (p) {
         // Transfer throw velocity to particle for physical inertia!
-        p.vx = Math.min(Math.max(drag.vx, -900), 900);
-        p.vy = Math.min(Math.max(drag.vy, -900), 900);
+        p.vx = Math.min(Math.max(drag.vx, -1100), 1100);
+        p.vy = Math.min(Math.max(drag.vy, -1100), 1100);
       }
       dragRef.current = null;
     }
@@ -352,21 +399,20 @@ export function ParticipantGraph({
       sx={{
         position: "relative",
         flex: 1,
+        width: "100%",
+        height: "100%",
         minHeight: 0,
-        width: size,
-        maxWidth: "100%",
-        maxHeight: "100%",
-        mx: "auto",
+        overflow: "hidden",
         userSelect: "none",
+        WebkitUserSelect: "none",
       }}
     >
       <svg
-        ref={svgRef}
-        width={size}
-        height={size}
+        width="100%"
+        height="100%"
         style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
       >
-        {baseEdges.map((e) => (
+        {planarEdges.map((e) => (
           <line
             key={e.key}
             ref={(el) => {
@@ -430,4 +476,3 @@ export function ParticipantGraph({
     </Box>
   );
 }
-

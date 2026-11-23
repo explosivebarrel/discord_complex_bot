@@ -17,7 +17,7 @@ import {
 import { alpha, useTheme } from "@mui/material/styles";
 import { IconMoreHoriz, IconPause, IconPlayArrow } from "../icons";
 import { MsIcon } from "../MsIcon";
-import { useDeleteRecording, useRetranscribeRange } from "../../queries";
+import { useDeleteRecording, useRetranscribeRange, useRetranscribeRecording } from "../../queries";
 import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
 
 function stamp(seconds: number): string {
@@ -238,6 +238,7 @@ export function TranscriptPanel({
   const [menuOpen, setMenuOpen] = useState<{ x: number; y: number } | null>(null);
   const del = useDeleteRecording(guildId);
   const retranscribe = useRetranscribeRange(guildId);
+  const retranscribeAll = useRetranscribeRecording(guildId);
   const [retranscribeOpen, setRetranscribeOpen] = useState(false);
   // Highlight mode: the current word glows as it is spoken (word timecodes)
   // or the whole phrase is boxed.
@@ -333,7 +334,16 @@ export function TranscriptPanel({
               color={wordHighlight ? "primary" : "default"}
               variant={wordHighlight ? "filled" : "outlined"}
               onClick={() => setWordHighlight(!wordHighlight)}
-              sx={{ cursor: "pointer", fontWeight: 600 }}
+              sx={{
+                cursor: "pointer",
+                fontWeight: 600,
+                pl: 0.5,
+                pr: 1,
+                "& .MuiChip-icon": {
+                  ml: 0.25,
+                  mr: -0.5,
+                },
+              }}
             />
           </Tooltip>
           <IconButton onClick={(e) => setMenuOpen({ x: e.clientX, y: e.clientY })} aria-label="Recording actions">
@@ -345,6 +355,15 @@ export function TranscriptPanel({
             anchorReference="anchorPosition"
             anchorPosition={menuOpen ? { top: menuOpen.y, left: menuOpen.x } : undefined}
           >
+            <MenuItem
+              disabled={retranscribeAll.isPending}
+              onClick={() => {
+                setMenuOpen(null);
+                retranscribeAll.mutate({ id: recording.id });
+              }}
+            >
+              Re-transcribe all
+            </MenuItem>
             <MenuItem
               onClick={() => {
                 setMenuOpen(null);
@@ -471,10 +490,32 @@ export function TranscriptPanel({
           }}
         >
           {segments.length === 0 ? (
-            <Box sx={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <Box
+              sx={{
+                flex: 1,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 1.5,
+                p: 2,
+                textAlign: "center",
+              }}
+            >
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                No speech was detected in this recording.
+                {recording.error
+                  ? `Status: ${recording.status} (${recording.error})`
+                  : "No speech was detected in this recording."}
               </Typography>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<MsIcon name="refresh" fontSize={18} />}
+                disabled={retranscribeAll.isPending}
+                onClick={() => retranscribeAll.mutate({ id: recording.id })}
+              >
+                {retranscribeAll.isPending ? "Transcribing…" : "Re-transcribe recording"}
+              </Button>
             </Box>
           ) : (
             segments.map((seg, i) => {

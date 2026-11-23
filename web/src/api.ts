@@ -802,6 +802,20 @@ export const api = {
   recordingDetails: (guildId: string, id: number) =>
     fetch(`/api/guilds/${guildId}/recordings/${id}`).then((r) => handle<VoiceRecordingInfo>(r)),
 
+  retranscribeRecording: (
+    guildId: string,
+    id: number,
+    body?: {
+      prompt?: string;
+      language?: string;
+    },
+  ) =>
+    fetch(`/api/guilds/${guildId}/recordings/${id}/retranscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    }).then((r) => handle<VoiceRecordingInfo>(r)),
+
   retranscribeRecordingRange: (
     guildId: string,
     id: number,

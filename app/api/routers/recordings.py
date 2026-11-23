@@ -345,33 +345,42 @@ async def recording_peaks(
 
     import numpy as np
 
-    from app.core.services.recorder_utils import read_opus_chunk, read_wav_chunk
-
-    # Total duration comes from the source file itself (never from the
-    # stored duration column, which can be 0 on old recordings).
+    peaks: list[float] = []
     if use_opus:
-        total_s = float(recording.get("duration_s") or 0.0)
-        bundle = directory / "transcript.json"
-        if total_s <= 0 and bundle.is_file():
-            try:
-                data = json.loads(bundle.read_text(encoding="utf-8"))
-                segments = data.get("segments", []) if isinstance(data, dict) else data
-                ends = [s.get("offset_s", 0) + s.get("duration_s", 0) for s in segments]
-                if ends:
-                    total_s = float(max(ends))
-            except Exception:
-                pass
-        if total_s <= 0:
-            total_s = 1.0
+        import shutil
+        import subprocess
 
-    reader = read_opus_chunk if use_opus else read_wav_chunk
-    if use_opus:
-        window_s = total_s / buckets
-        peaks = []
-        for i in range(buckets):
-            audio = reader(source, i * window_s, window_s)
-            peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
-            peaks.append(round(min(peak, 1.0), 3))
+        if not shutil.which("ffmpeg"):
+            raise HTTPException(status_code=500, detail="ffmpeg not installed")
+        # Fast single-pass decode to 8kHz s16le mono for waveform visualization
+        cmd = [
+            "ffmpeg",
+            "-nostdin",
+            "-threads",
+            "1",
+            "-i",
+            str(source),
+            "-f",
+            "s16le",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-",
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if res.returncode == 0 and res.stdout:
+            raw_samples = np.frombuffer(res.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+            if len(raw_samples) > 0:
+                chunks = np.array_split(raw_samples, buckets)
+                raw_peaks = [float(np.max(np.abs(c))) if len(c) else 0.0 for c in chunks]
+                max_peak = max(raw_peaks) if raw_peaks else 0.0
+                if max_peak > 1e-4:
+                    peaks = [round(min(p / max_peak, 1.0), 3) for p in raw_peaks]
+                else:
+                    peaks = [0.0] * buckets
+        if not peaks:
+            peaks = [0.0] * buckets
     else:
         # WAV: single pass over frames, bucket by frame ranges (bounded RAM).
         import wave as _wave
@@ -381,19 +390,19 @@ async def recording_peaks(
         try:
             with _wave.open(str(source), "rb") as wf:
                 frames_total = wf.getnframes()
-                n_channels = wf.getnframes() and wf.getnchannels()
+                n_channels = wf.getnchannels()
         except Exception:
             pass
         if frames_total <= 0:
             raise HTTPException(status_code=404, detail="Audio not found")
         frames_per_bucket = max(1, frames_total // buckets)
-        peaks = []
+        raw_peaks = []
         with _wave.open(str(source), "rb") as wf:
             for i in range(buckets):
                 off = i * frames_per_bucket
                 count = min(frames_per_bucket, frames_total - off)
                 if count <= 0:
-                    peaks.append(0.0)
+                    raw_peaks.append(0.0)
                     continue
                 wf.setpos(off)
                 raw = wf.readframes(count)
@@ -401,7 +410,12 @@ async def recording_peaks(
                 if n_channels == 2:
                     samples = samples.reshape(-1, 2).mean(axis=1)
                 peak = float(np.max(np.abs(samples)) / 32768.0) if len(samples) else 0.0
-                peaks.append(round(min(peak, 1.0), 3))
+                raw_peaks.append(peak)
+        max_peak = max(raw_peaks) if raw_peaks else 0.0
+        if max_peak > 1e-4:
+            peaks = [round(min(p / max_peak, 1.0), 3) for p in raw_peaks]
+        else:
+            peaks = [0.0] * buckets
 
     try:
         cache.write_text(json.dumps(peaks), encoding="utf-8")
