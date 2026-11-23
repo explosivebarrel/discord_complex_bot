@@ -1,24 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Avatar, Box, Tooltip } from "@mui/material";
-import { useTheme } from "@mui/material/styles";
+import { alpha, useTheme } from "@mui/material/styles";
 import type { RecordingActive } from "../../api";
 
 const NODE_R = 30;
-const SPRING_LEN = 220;
-const DAMP = 0.82;
-const EDGE_DECAY = 0.15;
+const SPRING_LEN = 180;
+const DAMP = 0.92;
+const EDGE_DECAY = 0.2;
+
 function pairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
 type P = { x: number; y: number; vx: number; vy: number };
+type DragState = {
+  uid: string;
+  lastX: number;
+  lastY: number;
+  lastT: number;
+  vx: number;
+  vy: number;
+};
 
 /**
- * Physical interaction graph of the live call: draggable avatars, soft
- * center gravity, co-speech links acting as springs. Avatars are HTML
- * elements absolutely positioned over an SVG lines layer (foreignObject
- * inside a transformed <g> glitches drag painting), positions painted
- * straight from a rAF loop without React re-renders.
+ * Physical interaction graph of the live call:
+ * - Real Hooke's law springs with inertia and fling momentum
+ * - Collision repulsion preventing avatars from sticking together
+ * - High-contrast visible edges with active neon glow during speech
  */
 export function ParticipantGraph({
   active,
@@ -38,50 +46,53 @@ export function ParticipantGraph({
   const nodeRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const posRef = useRef<Map<string, P>>(new Map());
   const edgesRef = useRef<Map<string, number>>(new Map());
-  const dragRef = useRef<{ uid: string } | null>(null);
+  const dragRef = useRef<DragState | null>(null);
   const speakingRef = useRef(speaking);
   speakingRef.current = speaking;
   const [, setTick] = useState(0);
 
   const idsKey = participants.map((p) => p.user_id).join(",");
 
-  // Initialize positions for new nodes (around the center).
+  // Initialize positions for new nodes in a circular formation around center.
   useEffect(() => {
     const pos = posRef.current;
     const cx = size / 2;
     const cy = size / 2;
-    for (const p of participants) {
+    const n = Math.max(participants.length, 1);
+    participants.forEach((p, idx) => {
       if (!pos.has(p.user_id)) {
-        const angle = Math.random() * Math.PI * 2;
+        const angle = (idx / n) * Math.PI * 2 - Math.PI / 2;
+        const initR = n === 1 ? 0 : Math.min(130, size * 0.28);
         pos.set(p.user_id, {
-          x: cx + 130 * Math.cos(angle),
-          y: cy + 130 * Math.sin(angle),
+          x: cx + initR * Math.cos(angle),
+          y: cy + initR * Math.sin(angle),
           vx: 0,
           vy: 0,
         });
       }
-    }
+    });
     for (const uid of [...pos.keys()]) {
       if (!participants.some((p) => p.user_id === uid)) pos.delete(uid);
     }
     setTick((t) => t + 1);
   }, [idsKey, participants, size]);
 
-  // Co-speech springs: an edge gains weight when two people speak together.
+  // Co-speech springs: strengthen edges when speakers are active
   useEffect(() => {
     const ids = [...speaking];
-    if (ids.length >= 2) {
-      for (let i = 0; i < ids.length; i += 1) {
-        for (let j = i + 1; j < ids.length; j += 1) {
-          const key = pairKey(ids[i], ids[j]);
-          edgesRef.current.set(key, Math.min((edgesRef.current.get(key) ?? 0) + 1.2, 14));
+    if (ids.length >= 1 && participants.length >= 2) {
+      for (const speakerId of ids) {
+        for (const p of participants) {
+          if (p.user_id !== speakerId) {
+            const key = pairKey(speakerId, p.user_id);
+            edgesRef.current.set(key, Math.min((edgesRef.current.get(key) ?? 0) + 1.5, 12));
+          }
         }
       }
     }
-  }, [speaking]);
+  }, [speaking, participants]);
 
-  // All rendered pairs with their spring weight: base 1 for every pair,
-  // plus the accumulated co-speech weight on top.
+  // All rendered pairs with their spring weight
   const springWeights = () => {
     const map = new Map<string, number>();
     for (let i = 0; i < participants.length; i += 1) {
@@ -95,15 +106,15 @@ export function ParticipantGraph({
     return map;
   };
 
-  // The physics + paint loop.
+  // The physics + paint loop with real Hooke springs and fling inertia
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
-    let decay = 0;
+    let decayTimer = 0;
 
     const paint = () => {
-      // Paint every rendered line: base edges (all pairs, faint) and
-      // co-speech springs (weight > 0, thicker and brighter).
+      const activeSpeaking = speakingRef.current;
+      // Paint edges with clear contrast and glow when connected to speaking nodes
       for (const [key, line] of lineRefs.current) {
         const [a, b] = key.split("|");
         const pa = posRef.current.get(a);
@@ -113,33 +124,49 @@ export function ParticipantGraph({
         line.setAttribute("y1", String(pa.y));
         line.setAttribute("x2", String(pb.x));
         line.setAttribute("y2", String(pb.y));
+
+        const isASpeaking = activeSpeaking.has(a);
+        const isBSpeaking = activeSpeaking.has(b);
+        const isEdgeActive = isASpeaking || isBSpeaking;
         const weight = edgesRef.current.get(key) ?? 0;
-        line.setAttribute("stroke-width", String(Math.min(1.5 + weight * 0.6, 5)));
-        line.setAttribute("opacity", String(Math.min(0.3 + weight * 0.07, 0.9)));
+
+        if (isEdgeActive) {
+          line.setAttribute("stroke", theme.palette.primary.main);
+          line.setAttribute("stroke-width", isASpeaking && isBSpeaking ? "4" : "3");
+          line.setAttribute("opacity", "0.95");
+          line.style.filter = `drop-shadow(0 0 6px ${theme.palette.primary.main})`;
+        } else {
+          line.setAttribute("stroke", alpha(theme.palette.text.primary, 0.45));
+          line.setAttribute("stroke-width", String(Math.min(2 + weight * 0.4, 4)));
+          line.setAttribute("opacity", String(Math.min(0.4 + weight * 0.08, 0.85)));
+          line.style.filter = "none";
+        }
       }
-      // Node positions + speaking glow.
+
+      // Paint node positions and speaking avatars
       for (const [uid, node] of nodeRefs.current) {
         const p = posRef.current.get(uid);
         if (!node || !p) continue;
         node.style.transform = `translate(${p.x - NODE_R}px, ${p.y - NODE_R}px)`;
-        const isSpeaking = speakingRef.current.has(uid);
-        node.style.borderColor = isSpeaking ? theme.palette.primary.main : theme.palette.divider;
-        node.style.boxShadow = isSpeaking ? `0 0 16px ${theme.palette.primary.main}` : "none";
-        node.style.opacity = isSpeaking ? "1" : "0.85";
+        const isSpeaking = activeSpeaking.has(uid);
+        node.style.borderColor = isSpeaking ? theme.palette.primary.main : alpha(theme.palette.divider, 0.8);
+        node.style.boxShadow = isSpeaking
+          ? `0 0 20px ${theme.palette.primary.main}, inset 0 0 10px ${alpha(theme.palette.primary.main, 0.5)}`
+          : "0 4px 12px rgba(0,0,0,0.3)";
+        node.style.opacity = isSpeaking ? "1" : "0.88";
       }
     };
 
     const step = (now: number) => {
-      const dt = Math.min((now - last) / 1000, 0.05);
+      const dt = Math.min((now - last) / 1000, 0.04);
       last = now;
       const pos = posRef.current;
       const cx = size / 2;
       const cy = size / 2;
       const arr = [...pos.entries()];
-      const dragging = dragRef.current?.uid;
+      const draggingUid = dragRef.current?.uid;
 
-      // Spring forces along all pairs (base springs keep the graph
-      // connected; co-speech weight makes them stiffer).
+      // 1. Hooke's Law Spring forces between connected pairs
       for (const [key, weight] of springWeights()) {
         const [a, b] = key.split("|");
         const pa = pos.get(a);
@@ -148,60 +175,90 @@ export function ParticipantGraph({
         const dx = pb.x - pa.x;
         const dy = pb.y - pa.y;
         const dist = Math.max(Math.hypot(dx, dy), 1);
-        const f = ((dist - SPRING_LEN) / dist) * (2.4 + weight * 0.9) * dt;
-        if (dragging !== a) {
+        const delta = dist - SPRING_LEN;
+        const springK = 3.6 + weight * 1.0;
+        const f = (delta / dist) * springK * dt;
+
+        if (draggingUid !== a) {
           pa.vx += dx * f;
           pa.vy += dy * f;
         }
-        if (dragging !== b) {
+        if (draggingUid !== b) {
           pb.vx -= dx * f;
           pb.vy -= dy * f;
         }
       }
 
+      // 2. Pairwise collision repulsion and soft center gravity
       for (const [uid, p] of arr) {
-        // Soft center gravity.
-        if (dragging !== uid) {
-          p.vx += (cx - p.x) * 0.8 * dt;
-          p.vy += (cy - p.y) * 0.8 * dt;
+        if (draggingUid !== uid) {
+          // Soft Hooke gravity toward center
+          const dxc = cx - p.x;
+          const dyc = cy - p.y;
+          const dc = Math.hypot(dxc, dyc);
+          if (dc > 20) {
+            p.vx += (dxc / dc) * Math.min(dc * 0.8, 35) * dt;
+            p.vy += (dyc / dc) * Math.min(dc * 0.8, 35) * dt;
+          }
         }
-        // Pairwise repulsion.
+
+        // Anti-overlap repulsion (Hooke push when dist < 2 * NODE_R + 20 = 80px)
+        const minDist = NODE_R * 2 + 25;
         for (const [otherUid, q] of arr) {
           if (otherUid === uid) continue;
           const dx = p.x - q.x;
           const dy = p.y - q.y;
-          const d2 = Math.max(dx * dx + dy * dy, 900);
-          const f = (9000 / d2) * dt;
-          if (dragging !== uid) {
-            p.vx += (dx / Math.sqrt(d2)) * f;
-            p.vy += (dy / Math.sqrt(d2)) * f;
+          const dist = Math.max(Math.hypot(dx, dy), 1);
+          if (dist < minDist) {
+            const push = ((minDist - dist) / dist) * 120 * dt;
+            if (draggingUid !== uid) {
+              p.vx += dx * push;
+              p.vy += dy * push;
+            }
           }
         }
-        if (dragging === uid) {
-          p.vx = 0;
-          p.vy = 0;
+
+        // 3. Inertia damping & position integration
+        if (draggingUid === uid) {
           continue;
         }
+
         p.vx *= DAMP;
         p.vy *= DAMP;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.x = Math.min(Math.max(p.x, NODE_R + 6), size - NODE_R - 6);
-        p.y = Math.min(Math.max(p.y, NODE_R + 6), size - NODE_R - 6);
+
+        // Soft canvas boundary reflection
+        const pad = NODE_R + 8;
+        if (p.x < pad) {
+          p.x = pad;
+          p.vx = -p.vx * 0.5;
+        } else if (p.x > size - pad) {
+          p.x = size - pad;
+          p.vx = -p.vx * 0.5;
+        }
+        if (p.y < pad) {
+          p.y = pad;
+          p.vy = -p.vy * 0.5;
+        } else if (p.y > size - pad) {
+          p.y = size - pad;
+          p.vy = -p.vy * 0.5;
+        }
       }
 
       paint();
 
-      // Edge decay so stale links fade.
-      decay += dt;
-      if (decay > 5) {
-        decay = 0;
+      // Gradual edge decay for speaking history
+      decayTimer += dt;
+      if (decayTimer > 3) {
+        decayTimer = 0;
         for (const [key, weight] of edgesRef.current) {
           const next = weight - EDGE_DECAY;
           if (next <= 0.2) edgesRef.current.delete(key);
           else edgesRef.current.set(key, next);
         }
       }
+
       raf = requestAnimationFrame(step);
     };
 
@@ -209,8 +266,7 @@ export function ParticipantGraph({
     return () => cancelAnimationFrame(raf);
   }, [size, theme, idsKey]);
 
-  // Faint base edges between every pair of participants — the graph reads
-  // as connected from the first frame; co-speech strengthens them.
+  // Base edges between all participants
   const baseEdges = useMemo(() => {
     const list: { key: string; a: string; b: string }[] = [];
     for (let i = 0; i < participants.length; i += 1) {
@@ -225,28 +281,69 @@ export function ParticipantGraph({
     return list;
   }, [participants]);
 
+  // Pointer drag with momentum and velocity tracking for throw inertia
   const onNodePointerDown = (uid: string) => (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    dragRef.current = { uid };
-    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
-  };
-  const onNodePointerMove = (uid: string) => (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.uid !== uid) return;
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
     const scale = size / rect.width;
-    const px = ((e.clientX - rect.left) * scale);
-    const py = ((e.clientY - rect.top) * scale);
+    const px = (e.clientX - rect.left) * scale;
+    const py = (e.clientY - rect.top) * scale;
+
+    dragRef.current = {
+      uid,
+      lastX: px,
+      lastY: py,
+      lastT: performance.now(),
+      vx: 0,
+      vy: 0,
+    };
+    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+  };
+
+  const onNodePointerMove = (uid: string) => (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.uid !== uid) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const scale = size / rect.width;
+    const px = (e.clientX - rect.left) * scale;
+    const py = (e.clientY - rect.top) * scale;
+    const now = performance.now();
+    const dt = Math.max((now - drag.lastT) / 1000, 0.005);
+
+    // Compute instantaneous drag velocity (momentum)
+    const instVx = (px - drag.lastX) / dt;
+    const instVy = (py - drag.lastY) / dt;
+    drag.vx = drag.vx * 0.4 + instVx * 0.6;
+    drag.vy = drag.vy * 0.4 + instVy * 0.6;
+    drag.lastX = px;
+    drag.lastY = py;
+    drag.lastT = now;
+
     const p = posRef.current.get(uid);
     if (p) {
-      p.x = Math.min(Math.max(px, NODE_R + 6), size - NODE_R - 6);
-      p.y = Math.min(Math.max(py, NODE_R + 6), size - NODE_R - 6);
+      p.x = Math.min(Math.max(px, NODE_R + 8), size - NODE_R - 8);
+      p.y = Math.min(Math.max(py, NODE_R + 8), size - NODE_R - 8);
+      p.vx = 0;
+      p.vy = 0;
     }
   };
+
   const onNodePointerUp = () => {
-    dragRef.current = null;
+    const drag = dragRef.current;
+    if (drag) {
+      const p = posRef.current.get(drag.uid);
+      if (p) {
+        // Transfer throw velocity to particle for physical inertia!
+        p.vx = Math.min(Math.max(drag.vx, -900), 900);
+        p.vy = Math.min(Math.max(drag.vy, -900), 900);
+      }
+      dragRef.current = null;
+    }
   };
 
   return (
@@ -256,23 +353,29 @@ export function ParticipantGraph({
         position: "relative",
         flex: 1,
         minHeight: 0,
-        // Square container keeps the physics coordinate space undistorted.
         width: size,
         maxWidth: "100%",
         maxHeight: "100%",
         mx: "auto",
+        userSelect: "none",
       }}
     >
-      <svg ref={svgRef} width={size} height={size} style={{ position: "absolute", inset: 0 }}>
+      <svg
+        ref={svgRef}
+        width={size}
+        height={size}
+        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+      >
         {baseEdges.map((e) => (
           <line
             key={e.key}
             ref={(el) => {
               lineRefs.current.set(e.key, el);
             }}
-            stroke={theme.palette.primary.main}
+            stroke={alpha(theme.palette.text.primary, 0.45)}
+            strokeWidth={2}
             strokeLinecap="round"
-            opacity={0.12}
+            opacity={0.45}
           />
         ))}
       </svg>
@@ -294,13 +397,13 @@ export function ParticipantGraph({
             height: NODE_R * 2,
             borderRadius: "50%",
             border: "2px solid",
-            borderColor: "divider",
+            borderColor: alpha(theme.palette.divider, 0.8),
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             cursor: "grab",
             touchAction: "none",
-            transition: "box-shadow .25s, opacity .25s",
+            transition: "box-shadow .2s, border-color .2s",
             willChange: "transform",
             userSelect: "none",
             "&:active": { cursor: "grabbing" },
@@ -316,3 +419,4 @@ export function ParticipantGraph({
     </Box>
   );
 }
+

@@ -185,9 +185,8 @@ export function RecorderDockSlot({
             px: 2,
             py: 1.5,
             display: "flex",
+            flexDirection: "column",
             gap: 1.5,
-            flexWrap: "wrap",
-            alignItems: "center",
             ...(glassWebgl
               ? {
                   bgcolor: alpha(t.palette.m3.surfaceContainerLow, 0.5),
@@ -196,39 +195,55 @@ export function RecorderDockSlot({
               : surfaceStyle(t, t.palette.m3.surfaceContainerLow, "card")),
           })}
         >
+          {/* Row 1: Title and Language side-by-side */}
+          <Box sx={{ display: "flex", gap: 1.5, width: "100%", alignItems: "center" }}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="Title — defaults to the channel name"
+              value={fields.title}
+              onChange={(e) => onFieldsChange({ ...fields, title: e.target.value })}
+              sx={{ flex: 1 }}
+            />
+            <TextField
+              select
+              size="small"
+              value={fields.language}
+              onChange={(e) => onFieldsChange({ ...fields, language: e.target.value })}
+              sx={{ width: { xs: 140, sm: 180, md: 220 }, flexShrink: 0 }}
+              slotProps={{
+                select: { native: true } as never,
+                input: { startAdornment: null },
+              }}
+            >
+              {LANGUAGES.map(([code, label]) => (
+                <option key={code || "auto"} value={code}>
+                  {label}
+                </option>
+              ))}
+            </TextField>
+          </Box>
+
+          {/* Row 2: Whisper prompt multiline block with vertical resize capability */}
           <TextField
             size="small"
             fullWidth
-            placeholder="Title — defaults to the channel name"
-            value={fields.title}
-            onChange={(e) => onFieldsChange({ ...fields, title: e.target.value })}
-            sx={{ flex: { xs: "1 1 200px", md: "1 1 240px" } }}
-          />
-          <TextField
-            size="small"
-            fullWidth
-            placeholder="Whisper prompt — names, terms, context…"
+            multiline
+            minRows={2}
+            maxRows={8}
+            placeholder="Whisper prompt — names, terms, context, custom vocabulary…"
             value={fields.prompt}
             onChange={(e) => onFieldsChange({ ...fields, prompt: e.target.value })}
-            sx={{ flex: { xs: "1 1 200px", md: "2 1 320px" } }}
-          />
-          <TextField
-            select
-            size="small"
-            value={fields.language}
-            onChange={(e) => onFieldsChange({ ...fields, language: e.target.value })}
-            sx={{ flex: "0 1 160px" }}
-            slotProps={{
-              select: { native: true } as never,
-              input: { startAdornment: null },
+            sx={{
+              width: "100%",
+              "& .MuiInputBase-root": {
+                alignItems: "flex-start",
+              },
+              "& textarea": {
+                resize: "vertical",
+              },
             }}
-          >
-            {LANGUAGES.map(([code, label]) => (
-              <option key={code || "auto"} value={code}>
-                {label}
-              </option>
-            ))}
-          </TextField>
+          />
         </Box>
       </Collapse>
 
@@ -241,7 +256,8 @@ export function RecorderDockSlot({
           mr: { xs: 1.5, md: 3 },
           mb: { xs: 2, md: 3 },
           borderRadius: "20px",
-          px: { xs: 1.5, md: 3 },
+          pl: { xs: 5.5, md: 6.5 },
+          pr: { xs: 1.5, md: 3 },
           py: 1.5,
           boxShadow: glassWebgl ? "none" : "0 12px 32px rgba(0,0,0,.30)",
           ...(glassWebgl ? { bgcolor: "transparent" } : surfaceStyle(t, t.palette.m3.surfaceContainerLow, "card")),
@@ -270,13 +286,14 @@ export function RecorderDockSlot({
             {timer}
           </Typography>
           {recording && (
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.85, height: 20 }}>
               <Box
                 sx={{
-                  width: 10,
-                  height: 10,
+                  width: 9,
+                  height: 9,
                   borderRadius: "50%",
                   bgcolor: "error.main",
+                  flexShrink: 0,
                   animation: "rec-pulse 1.6s ease-in-out infinite",
                   "@keyframes rec-pulse": {
                     "0%, 100%": { opacity: 1 },
@@ -284,7 +301,18 @@ export function RecorderDockSlot({
                   },
                 }}
               />
-              <Typography variant="caption" sx={{ color: "text.secondary", whiteSpace: "nowrap" }}>
+              <Typography
+                variant="caption"
+                sx={{
+                  color: "text.secondary",
+                  whiteSpace: "nowrap",
+                  lineHeight: 1,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  fontWeight: 700,
+                  letterSpacing: "0.05em",
+                }}
+              >
                 REC
               </Typography>
             </Box>

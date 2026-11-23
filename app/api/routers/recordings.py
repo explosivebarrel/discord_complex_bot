@@ -547,6 +547,40 @@ async def recording_audio_stream(
             filename=f"recording-{recording_id}-{user_id}.wav",
             content_disposition_type="inline",
         )
+
+    # If mixed audio was requested but doesn't exist, fall back to speaker audio or on-the-fly mix
+    if user_id == "mixed" and directory.is_dir():
+        from app.core.services.recorder_utils import compress_recording_audio
+
+        speaker_opuses = sorted(p for p in directory.glob("*.opus") if p.name != "mixed.opus")
+        speaker_wavs = sorted(p for p in directory.glob("*.wav") if p.name != "mixed.wav" and p.stat().st_size > 44)
+        if len(speaker_wavs) > 1:
+            try:
+                compress_recording_audio(directory, timeout=30.0)
+                if path_opus.is_file():
+                    return FileResponse(
+                        path=path_opus,
+                        media_type="audio/ogg",
+                        filename=f"recording-{recording_id}-mixed.opus",
+                        content_disposition_type="inline",
+                    )
+            except Exception:
+                pass
+        if speaker_opuses:
+            return FileResponse(
+                path=speaker_opuses[0],
+                media_type="audio/ogg",
+                filename=f"recording-{recording_id}-mixed.opus",
+                content_disposition_type="inline",
+            )
+        if speaker_wavs:
+            return FileResponse(
+                path=speaker_wavs[0],
+                media_type="audio/wav",
+                filename=f"recording-{recording_id}-mixed.wav",
+                content_disposition_type="inline",
+            )
+
     raise HTTPException(status_code=404, detail="Audio file not found")
 
 

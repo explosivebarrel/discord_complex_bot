@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import {
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -15,6 +16,7 @@ import {
 } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
 import { IconMoreHoriz, IconPause, IconPlayArrow } from "../icons";
+import { MsIcon } from "../MsIcon";
 import { useDeleteRecording, useRetranscribeRange } from "../../queries";
 import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
 
@@ -237,18 +239,33 @@ export function TranscriptPanel({
   const del = useDeleteRecording(guildId);
   const retranscribe = useRetranscribeRange(guildId);
   const [retranscribeOpen, setRetranscribeOpen] = useState(false);
+  // Highlight mode: the current word glows as it is spoken (word timecodes)
+  // or the whole phrase is boxed.
+  const [wordHighlight, setWordHighlight] = useState(true);
+  // Authoritative duration: priority is database recording.duration_s,
+  // then max segment end timestamp, and only if neither is present fallback to audio metadata.
+  const storedDuration = recording.duration_s > 0 ? recording.duration_s : 0;
+  const segmentsEnd = useMemo(
+    () => Math.max(...segments.map((s) => s.offset_s + s.duration_s), 0),
+    [segments],
+  );
+  const durationS = Math.max(storedDuration, segmentsEnd, duration > 0 ? duration : 0, 1);
 
   const seekTo = useCallback(
     (s: number) => {
       const el = audioRef.current;
-      const max = duration || 0;
-      const clamped = Math.min(Math.max(s, 0), max);
-      if (el && Number.isFinite(el.duration) && el.duration > 0) {
-        el.currentTime = clamped;
+      const clamped = Math.min(Math.max(s, 0), durationS);
+      if (el) {
+        try {
+          el.currentTime = clamped;
+        } catch {
+          // ogg without a seek index may reject far seeks — the UI time is
+          // still authoritative for the timelines and highlight.
+        }
       }
       setCurrentTime(clamped);
     },
-    [duration],
+    [durationS],
   );
 
   const activeIdx = useMemo(() => {
@@ -282,7 +299,6 @@ export function TranscriptPanel({
     setCurrentTime(0);
   }, [segments, recording.id]);
 
-  const durationS = duration || Math.max(...segments.map((s) => s.offset_s + s.duration_s), 1);
   const zoomPeaks = useMemo(() => {
     const [a, b] = scope;
     const start = Math.floor(a * peaks.length);
@@ -303,6 +319,23 @@ export function TranscriptPanel({
           <Typography variant="h6" noWrap sx={{ flex: 1 }}>
             {recording.title}
           </Typography>
+          <Tooltip
+            title={
+              wordHighlight
+                ? "Word karaoke highlight active (click to switch to phrase mode)"
+                : "Phrase highlight active (click to switch to word karaoke)"
+            }
+          >
+            <Chip
+              size="small"
+              icon={<MsIcon name={wordHighlight ? "record_voice_over" : "notes"} fontSize={16} />}
+              label={wordHighlight ? "Words" : "Phrases"}
+              color={wordHighlight ? "primary" : "default"}
+              variant={wordHighlight ? "filled" : "outlined"}
+              onClick={() => setWordHighlight(!wordHighlight)}
+              sx={{ cursor: "pointer", fontWeight: 600 }}
+            />
+          </Tooltip>
           <IconButton onClick={(e) => setMenuOpen({ x: e.clientX, y: e.clientY })} aria-label="Recording actions">
             <IconMoreHoriz />
           </IconButton>
@@ -454,14 +487,23 @@ export function TranscriptPanel({
                   data-active={active}
                   onClick={() => seekTo(seg.offset_s + 0.01)}
                   sx={{
-                    px: 1,
-                    py: 0.5,
-                    borderRadius: 2,
+                    px: 1.5,
+                    py: 0.75,
+                    borderRadius: 1,
                     cursor: "pointer",
-                    bgcolor: active ? (t) => alpha(t.palette.primary.main, 0.14) : "transparent",
-                    border: "1px solid",
-                    borderColor: active ? "primary.main" : "transparent",
-                    transition: "background-color .2s, border-color .2s",
+                    border: "none",
+                    outline: "none",
+                    background: active
+                      ? (t) =>
+                          `linear-gradient(90deg, transparent 0%, ${alpha(
+                            t.palette.primary.main,
+                            wordHighlight && seg.words?.length ? 0.09 : 0.18,
+                          )} 5%, ${alpha(
+                            t.palette.primary.main,
+                            wordHighlight && seg.words?.length ? 0.09 : 0.18,
+                          )} 95%, transparent 100%)`
+                      : "transparent",
+                    transition: "background .25s ease, opacity .25s",
                     opacity: inScope ? 1 : 0.55,
                   }}
                 >
@@ -476,21 +518,37 @@ export function TranscriptPanel({
                     {seg.username || `user ${seg.user_id}`}
                   </Typography>
                   {seg.words?.length ? (
-                    seg.words.map((w: TranscriptWord, j: number) => (
-                      <Typography
-                        key={j}
-                        component="span"
-                        variant="body2"
-                        sx={{ display: "inline", color: "text.primary" }}
-                        title={`${stamp(w.start)} – ${stamp(w.end)}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          seekTo(w.start);
-                        }}
-                      >
-                        {w.w}{" "}
-                      </Typography>
-                    ))
+                    seg.words.map((w: TranscriptWord, j: number) => {
+                      const wordActive =
+                        wordHighlight && currentTime >= w.start - 0.05 && currentTime <= w.end + 0.05;
+                      return (
+                        <Typography
+                          key={j}
+                          component="span"
+                          variant="body2"
+                          sx={{
+                            display: "inline-block",
+                            color: wordActive ? "primary.main" : "text.primary",
+                            fontWeight: wordActive ? 700 : 400,
+                            bgcolor: wordActive ? (t) => alpha(t.palette.primary.main, 0.22) : "transparent",
+                            borderRadius: "4px",
+                            px: wordActive ? "3px" : "1px",
+                            mx: "1px",
+                            textShadow: wordActive
+                              ? (t) => `0 0 10px ${alpha(t.palette.primary.main, 0.75)}`
+                              : "none",
+                            transition: "all .12s ease",
+                          }}
+                          title={`${stamp(w.start)} – ${stamp(w.end)}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            seekTo(w.start);
+                          }}
+                        >
+                          {w.w}{" "}
+                        </Typography>
+                      );
+                    })
                   ) : (
                     <Typography component="span" variant="body2" sx={{ color: "text.primary" }}>
                       {seg.text}
