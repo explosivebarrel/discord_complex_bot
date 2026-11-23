@@ -306,6 +306,10 @@ async def recording_peaks(
     config: Config = Depends(get_config),
 ) -> dict[str, Any]:
     """Downsampled amplitude peaks (0..1) for waveform rendering, cached on disk."""
+    if user_id != "mixed":
+        parts = [p.strip() for p in user_id.split(",") if p.strip()]
+        if not parts or not all(p.isdigit() for p in parts):
+            raise HTTPException(status_code=400, detail="Invalid user_id parameter")
     recording = await db.get_recording(recording_id, guild_id)
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
@@ -322,17 +326,31 @@ async def recording_peaks(
                 source = candidate
                 use_opus = candidate.suffix == ".opus"
                 break
-    if source is None:
-        candidates = (
-            [directory / f"{user_id}.opus", directory / f"{user_id}.wav"] if user_id != "mixed" else []
-        )
+    elif "," in user_id:
+        from app.core.services.recorder_utils import mix_speaker_tracks
+
+        uids = [u.strip() for u in user_id.split(",") if u.strip().isdigit()]
+        if uids:
+            mixed_custom = mix_speaker_tracks(directory, uids)
+            if mixed_custom and mixed_custom.is_file():
+                source = mixed_custom
+                use_opus = mixed_custom.suffix == ".opus"
+    else:
+        clean_uid = user_id.strip()
+        candidates = [directory / f"{clean_uid}.opus", directory / f"{clean_uid}.wav"]
         for candidate in candidates:
             if candidate.is_file():
                 source = candidate
                 use_opus = candidate.suffix == ".opus"
                 break
     if source is None:
-        # Fall back to the first per-speaker file on disk.
+        # Fall back to mixed or the first per-speaker file on disk.
+        for candidate in (directory / "mixed.opus", directory / "mixed.wav"):
+            if candidate.is_file():
+                source = candidate
+                use_opus = candidate.suffix == ".opus"
+                break
+    if source is None:
         for candidate in sorted(directory.glob("*.opus")) + sorted(directory.glob("*.wav")):
             if candidate.stem != "mixed":
                 source = candidate
@@ -341,7 +359,9 @@ async def recording_peaks(
     if source is None:
         raise HTTPException(status_code=404, detail="Audio not found")
 
-    cache = directory / f"peaks_{user_id}_{buckets}_{int(source.stat().st_mtime)}.json"
+    import hashlib
+    clean_key = hashlib.md5(user_id.encode("utf-8")).hexdigest()[:12] if ("," in user_id or len(user_id) > 24) else user_id
+    cache = directory / f"peaks_{clean_key}_{buckets}_{int(source.stat().st_mtime)}.json"
     if cache.is_file():
         try:
             return {"peaks": json.loads(cache.read_text(encoding="utf-8")), "cached": True}

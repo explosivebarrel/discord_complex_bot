@@ -19,7 +19,7 @@ import {
 import { alpha, useTheme } from "@mui/material/styles";
 import { Headphones, Refresh } from "@mui/icons-material";
 import { IconLyrics, IconMic, IconMoreHoriz, IconPause, IconPlayArrow, IconSearch } from "../icons";
-import { useDeleteRecording, useRetranscribeRange, useRetranscribeRecording } from "../../queries";
+import { useDeleteRecording, useRecordingPeaks, useRetranscribeRange, useRetranscribeRecording } from "../../queries";
 import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
 
 function stamp(seconds: number): string {
@@ -93,7 +93,6 @@ function Waveform({
     const barW = 2;
     const gap = 1;
     const barCount = Math.floor(w / (barW + gap));
-    const bucket = Math.max(1, Math.ceil(slice.length / barCount));
     const mid = h / 2;
 
     // Continuous subtle hairline baseline for silence across the entire track (never dotted or dashed)
@@ -106,25 +105,26 @@ function Waveform({
       ctx.fillRect(0, mid - 0.5, playedW, 1);
     }
 
-    for (let i = 0; i < barCount; i += 1) {
-      const from = i * bucket;
-      if (from >= slice.length) break;
-      const to = Math.min(slice.length, (i + 1) * bucket);
-      let peak = 0;
-      for (let j = from; j < to; j += 1) peak = Math.max(peak, slice[j] ?? 0);
-      const x = i * (barW + gap) + gap;
-      const fraction = (startIdx + (i + 0.5) * bucket) / Math.max(peaks.length, 1);
-      const played = fraction <= progress;
+    if (slice.length > 0) {
+      for (let i = 0; i < barCount; i += 1) {
+        const from = Math.floor((i / barCount) * slice.length);
+        const to = Math.min(slice.length, Math.max(from + 1, Math.ceil(((i + 1) / barCount) * slice.length)));
+        let peak = 0;
+        for (let j = from; j < to; j += 1) peak = Math.max(peak, slice[j] ?? 0);
+        const x = i * (barW + gap) + gap;
+        const fraction = a + (i / barCount) * (b - a);
+        const played = fraction <= progress;
 
-      if (peak > 0.02) {
-        ctx.fillStyle = played ? color : dim;
-        const barH = Math.max(3, peak * (h * 0.90));
-        if (typeof (ctx as any).roundRect === "function") {
-          ctx.beginPath();
-          (ctx as any).roundRect(x, mid - barH / 2, barW, barH, 1);
-          ctx.fill();
-        } else {
-          ctx.fillRect(x, mid - barH / 2, barW, barH);
+        if (peak > 0.02) {
+          ctx.fillStyle = played ? color : dim;
+          const barH = Math.max(3, peak * (h * 0.90));
+          if (typeof (ctx as any).roundRect === "function") {
+            ctx.beginPath();
+            (ctx as any).roundRect(x, mid - barH / 2, barW, barH, 1);
+            ctx.fill();
+          } else {
+            ctx.fillRect(x, mid - barH / 2, barW, barH);
+          }
         }
       }
     }
@@ -221,9 +221,11 @@ function Waveform({
 
 /** Drag-select window over the full waveform. */
 function ScopeSelector({
+  scope,
   onScope,
   progress,
 }: {
+  scope: [number, number];
   onScope: (s: [number, number]) => void;
   progress: number;
 }) {
@@ -236,6 +238,8 @@ function ScopeSelector({
     const rect = ref.current!.getBoundingClientRect();
     return Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
   };
+
+  const activeWindow = ghost ?? (scope[0] > 0 || scope[1] < 1 ? scope : null);
 
   return (
     <Box
@@ -263,14 +267,14 @@ function ScopeSelector({
       }}
     >
       <Waveform peaks={ctxPeaks} progress={progress} variant="full" />
-      {ghost && (
+      {activeWindow && (
         <Box
           sx={{
             position: "absolute",
             top: 0,
             bottom: 0,
-            left: `${ghost[0] * 100}%`,
-            width: `${(ghost[1] - ghost[0]) * 100}%`,
+            left: `${activeWindow[0] * 100}%`,
+            width: `${(activeWindow[1] - activeWindow[0]) * 100}%`,
             bgcolor: (t) => alpha(t.palette.primary.main, 0.18),
             borderLeft: "1px solid",
             borderRight: "1px solid",
@@ -380,12 +384,9 @@ export function TranscriptPanel({
     setCurrentTime(0);
   }, [segments, recording.id, recording.speakers]);
 
-  const zoomPeaks = useMemo(() => {
-    const [a, b] = scope;
-    const start = Math.floor(a * peaks.length);
-    const end = Math.max(start + 1, Math.ceil(b * peaks.length));
-    return peaks.slice(start, end);
-  }, [peaks, scope]);
+  // Dynamic audio waveform peaks for the currently selected track (mixed, solo speaker or multi-speaker mix)
+  const { data: trackPeaksData } = useRecordingPeaks(guildId, recording.id, track);
+  const activePeaks = trackPeaksData?.peaks && trackPeaksData.peaks.length > 0 ? trackPeaksData.peaks : peaks;
 
   const fullProgress = Math.min(Math.max(currentTime / Math.max(durationS, 0.1), 0), 1);
 
@@ -403,7 +404,7 @@ export function TranscriptPanel({
   }, [selectedSpeakers, speakers]);
 
   return (
-    <PeaksContext.Provider value={{ peaks }}>
+    <PeaksContext.Provider value={{ peaks: activePeaks }}>
       <Box sx={{ display: "flex", flexDirection: "column", height: "100%", gap: 1.5, p: 1.5, minWidth: 0 }}>
         {/* Header: title + actions menu */}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
@@ -556,13 +557,13 @@ export function TranscriptPanel({
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
             Scope: {stamp(scope[0] * durationS)} – {stamp(scope[1] * durationS)} (drag to reselect)
           </Typography>
-          <ScopeSelector onScope={setScope} progress={fullProgress} />
+          <ScopeSelector scope={scope} onScope={setScope} progress={fullProgress} />
         </Box>
 
         {/* Lower timeline: zoomed waveform with the interactive playhead scrubber */}
         <Box>
           <Waveform
-            peaks={zoomPeaks}
+            peaks={activePeaks}
             progress={fullProgress}
             scope={scope}
             variant="zoom"
