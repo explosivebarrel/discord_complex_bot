@@ -194,6 +194,14 @@ export function useRecordingTranscript(guildId: string, id: number | null) {
   });
 }
 
+export function useRecordingDetails(guildId: string, id: number | null) {
+  return useQuery({
+    queryKey: ["recording-details", guildId, id],
+    queryFn: () => api.recordingDetails(guildId, id!),
+    enabled: guildId !== "" && id !== null,
+  });
+}
+
 export function useDeleteRecording(guildId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -212,7 +220,7 @@ export function useRetranscribeRange(guildId: string) {
       id: number;
       start_s: number;
       end_s: number;
-      user_id?: number | null;
+      user_id?: string | number | null;
       language?: string | null;
       prompt?: string | null;
     }) => api.retranscribeRecordingRange(guildId, id, body),

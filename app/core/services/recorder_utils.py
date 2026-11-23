@@ -384,6 +384,66 @@ def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[
     return results
 
 
+def mix_speaker_tracks(session_dir: Path, user_ids: list[int | str], timeout: float = 30.0) -> Path | None:
+    """Mix audio from a custom subset of speakers, cached in session_dir."""
+    if not shutil.which("ffmpeg") or not user_ids:
+        return None
+    valid_uids = [str(u) for u in user_ids if str(u).isdigit()]
+    if not valid_uids:
+        return None
+    if len(valid_uids) == 1:
+        uid = valid_uids[0]
+        for candidate in (session_dir / f"{uid}.opus", session_dir / f"{uid}.wav"):
+            if candidate.is_file() and candidate.stat().st_size > 44:
+                return candidate
+        return None
+
+    # Sorted key for deterministic caching
+    key = "_".join(sorted(valid_uids))
+    target_opus = session_dir / f"mix_{key}.opus"
+    if target_opus.is_file() and target_opus.stat().st_size > 100:
+        return target_opus
+
+    inputs: list[str] = []
+    for uid in valid_uids:
+        sp_opus = session_dir / f"{uid}.opus"
+        sp_wav = session_dir / f"{uid}.wav"
+        if sp_opus.is_file() and sp_opus.stat().st_size > 100:
+            inputs.extend(["-i", str(sp_opus)])
+        elif sp_wav.is_file() and sp_wav.stat().st_size > 44:
+            inputs.extend(["-i", str(sp_wav)])
+
+    if not inputs:
+        return None
+    count = len(inputs) // 2
+    if count == 1:
+        return Path(inputs[1])
+
+    filter_complex = f"amix=inputs={count}:duration=longest:dropout_transition=2"
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-nostdin",
+        *inputs,
+        "-filter_complex",
+        filter_complex,
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "96k",
+        str(target_opus),
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+        if res.returncode == 0 and target_opus.is_file() and target_opus.stat().st_size > 100:
+            return target_opus
+    except Exception:
+        logger.exception("Failed to mix speaker tracks %s", valid_uids)
+        target_opus.unlink(missing_ok=True)
+    return None
+
+
+
 def read_raw_pcm_slice(path: Path, frame_offset: int, frame_count: int) -> np.ndarray:
     """Read a bounded PCM slice from a master wav that is still being written.
 

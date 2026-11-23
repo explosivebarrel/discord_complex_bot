@@ -1039,14 +1039,45 @@ class RecorderService:
             logger.exception("Duration backfill failed")
 
     async def fail_stale_recordings(self) -> None:
-        """Mark in-flight work dead after a restart: no session or worker
-        survives the process, so those rows would sit queued forever."""
+        """Recover in-flight work after a restart:
+        - If audio files exist on disk, re-queue them for transcription so work is never lost.
+        - If no audio exists at all, mark as failed.
+        """
         try:
-            n = await self.db.fail_stale_recordings()
-            if n:
-                logger.warning("Marked %s stale recording(s) as failed after restart", n)
+            stale = await self.db.get_stale_recordings()
+            requeued = 0
+            failed = 0
+            for row in stale:
+                rid = row["id"]
+                gid = row["guild_id"]
+                session_dir = Path(self.config.recordings_dir) / str(gid) / str(rid)
+                has_audio = False
+                audio_files: list[Path] = []
+                if session_dir.is_dir():
+                    audio_files = [
+                        f for f in session_dir.glob("*.wav") if f.stat().st_size > 44
+                    ] + [
+                        f for f in session_dir.glob("*.opus") if f.stat().st_size > 100
+                    ]
+                    has_audio = len(audio_files) > 0
+
+                if has_audio:
+                    try:
+                        await self.db.update_recording_status(rid, "queued", error="")
+                        await self.retranscribe(rid, gid)
+                        requeued += 1
+                        logger.info("Re-queued recording #%s after restart (%s audio file(s) found)", rid, len(audio_files))
+                    except Exception:
+                        logger.exception("Failed to re-queue recording #%s", rid)
+                        await self.db.update_recording_status(rid, "failed", error="Interrupted by a bot restart.")
+                        failed += 1
+                else:
+                    await self.db.update_recording_status(rid, "failed", error="No audio was captured before restart.")
+                    failed += 1
+            if requeued or failed:
+                logger.info("Startup recording recovery: %s re-queued for transcription, %s marked failed", requeued, failed)
         except Exception:
-            logger.exception("Stale-recording cleanup failed")
+            logger.exception("Stale-recording recovery failed")
 
     async def _get_model(self):
         async with self._model_lock:

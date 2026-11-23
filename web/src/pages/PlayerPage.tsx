@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
@@ -45,6 +45,7 @@ import {
   PlaylistPageInfo,
   TrackInfo,
   UserPlaylistFull,
+  VoiceChannel,
 } from "../api";
 import { usePlayerState, usePlayerPermissions, useVoiceChannels, useFavorites, useGuilds, useGuildUploads, useMyPlaylists } from "../queries";
 import { PlayerPageSkeleton } from "../components/Skeletons";
@@ -112,7 +113,10 @@ export function PlayerPage() {
   const perms = permsQuery.data;
   const state = stateQuery.data ?? null;
   const channelsQuery = useVoiceChannels(gid);
-  const channels = channelsQuery.data ?? [];
+  const channels = useMemo(
+    () => (channelsQuery.data ?? []).filter((c: VoiceChannel) => !c.name.toLowerCase().includes("__hidden")),
+    [channelsQuery.data],
+  );
   const favoritesQuery = useFavorites();
   const favorites = favoritesQuery.data ?? [];
   const myPlsQuery = useMyPlaylists();

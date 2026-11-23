@@ -223,7 +223,8 @@ async def voice_channels(
     member = guild.get_member(user.discord_id) if user and user.discord_id else None
     result = []
     for ch in guild.voice_channels:
-        if ch.name.strip().lower().startswith("__hidden"):
+        ch_name_clean = ch.name.strip().lower()
+        if ch_name_clean.startswith("__hidden") or "__hidden__" in ch_name_clean:
             continue
         if member is not None:
             perms = ch.permissions_for(member)

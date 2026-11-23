@@ -41,7 +41,7 @@ class RetranscribePayload(BaseModel):
 class RetranscribeRangePayload(BaseModel):
     start_s: float
     end_s: float
-    user_id: int | None = None
+    user_id: int | str | None = None
     language: str | None = None
     prompt: str | None = None
 
@@ -193,7 +193,7 @@ async def recording_details(
     for uid, name in speakers.items():
         member = guild.get_member(uid) if guild else None
         resolved.append({
-            "user_id": uid,
+            "user_id": str(uid),
             "username": name if not name.startswith("user ") and member is None
             else (member.display_name if member else name),
             "avatar_url": member.display_avatar.url if member else None,
@@ -260,12 +260,17 @@ async def retranscribe_recording_range(
     if recorder is None:
         raise HTTPException(status_code=503, detail="Recorder service is not available")
     try:
+        user_id_val: int | None = None
+        if payload.user_id is not None:
+            raw_uid = str(payload.user_id).strip()
+            if raw_uid.isdigit():
+                user_id_val = int(raw_uid)
         return await recorder.retranscribe_range(
             recording_id=recording_id,
             guild_id=guild_id,
             start_s=payload.start_s,
             end_s=payload.end_s,
-            user_id=payload.user_id,
+            user_id=user_id_val,
             language=payload.language,
             prompt=payload.prompt,
         )
@@ -531,39 +536,76 @@ async def recording_download(
 async def recording_audio_stream(
     guild_id: int,
     recording_id: int,
-    user_id: str = "mixed",  # "mixed" for full call mix, or specific numeric user_id
+    user_id: str = "mixed",  # "mixed" for full call mix, specific user_id, or comma-separated user_ids
     user: CurrentUser = Depends(section),
     db: Database = Depends(get_db),
     config: Config = Depends(get_config),
 ) -> FileResponse:
-    if user_id != "mixed" and not user_id.isdigit():
-        raise HTTPException(status_code=400, detail="Invalid user_id parameter")
+    if user_id != "mixed":
+        parts = [p.strip() for p in user_id.split(",") if p.strip()]
+        if not parts or not all(p.isdigit() for p in parts):
+            raise HTTPException(status_code=400, detail="Invalid user_id parameter")
     recording = await db.get_recording(recording_id, guild_id)
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
     directory = _recording_dir(config, guild_id, recording_id)
 
-    # Prefer lightweight .opus, fall back to .wav
-    path_opus = directory / f"{user_id}.opus"
-    path_wav = directory / f"{user_id}.wav"
+    # 1. Multiple speakers specified via comma-separated list (e.g. "254560254614831104,1438956688156790985")
+    if "," in user_id:
+        from app.core.services.recorder_utils import mix_speaker_tracks
+
+        uids = [u.strip() for u in user_id.split(",") if u.strip().isdigit()]
+        if uids:
+            mixed_custom = mix_speaker_tracks(directory, uids)
+            if mixed_custom and mixed_custom.is_file():
+                return FileResponse(
+                    path=mixed_custom,
+                    media_type="audio/ogg" if mixed_custom.suffix == ".opus" else "audio/wav",
+                    filename=f"recording-{recording_id}-custom.opus",
+                    content_disposition_type="inline",
+                )
+
+    # 2. Single speaker file
+    if user_id != "mixed":
+        clean_uid = user_id.strip()
+        path_opus = directory / f"{clean_uid}.opus"
+        path_wav = directory / f"{clean_uid}.wav"
+        if path_opus.is_file():
+            return FileResponse(
+                path=path_opus,
+                media_type="audio/ogg",
+                filename=f"recording-{recording_id}-{clean_uid}.opus",
+                content_disposition_type="inline",
+            )
+        if path_wav.is_file():
+            return FileResponse(
+                path=path_wav,
+                media_type="audio/wav",
+                filename=f"recording-{recording_id}-{clean_uid}.wav",
+                content_disposition_type="inline",
+            )
+
+    # 3. Default "mixed" track
+    path_opus = directory / "mixed.opus"
+    path_wav = directory / "mixed.wav"
 
     if path_opus.is_file():
         return FileResponse(
             path=path_opus,
             media_type="audio/ogg",
-            filename=f"recording-{recording_id}-{user_id}.opus",
+            filename=f"recording-{recording_id}-mixed.opus",
             content_disposition_type="inline",
         )
     if path_wav.is_file():
         return FileResponse(
             path=path_wav,
             media_type="audio/wav",
-            filename=f"recording-{recording_id}-{user_id}.wav",
+            filename=f"recording-{recording_id}-mixed.wav",
             content_disposition_type="inline",
         )
 
     # If mixed audio was requested but doesn't exist, fall back to speaker audio or on-the-fly mix
-    if user_id == "mixed" and directory.is_dir():
+    if directory.is_dir():
         from app.core.services.recorder_utils import compress_recording_audio
 
         speaker_opuses = sorted(p for p in directory.glob("*.opus") if p.name != "mixed.opus")
@@ -602,7 +644,7 @@ async def recording_audio_stream(
 async def recording_audio(
     guild_id: int,
     recording_id: int,
-    user_id: int,
+    user_id: str,
     user: CurrentUser = Depends(section),
     db: Database = Depends(get_db),
     config: Config = Depends(get_config),

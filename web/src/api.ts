@@ -822,7 +822,7 @@ export const api = {
     body: {
       start_s: number;
       end_s: number;
-      user_id?: number | null;
+      user_id?: string | number | null;
       language?: string | null;
       prompt?: string | null;
     },

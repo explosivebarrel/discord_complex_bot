@@ -27,9 +27,15 @@ import { RecorderNav, type RecorderTab } from "../components/recorder/RecorderNa
 import { RecorderDockSlot, type RecorderFields } from "../components/recorder/RecorderDock";
 import { ParticipantGraph } from "../components/recorder/ParticipantGraph";
 import { LiveDraftPanel } from "../components/recorder/LiveDraftPanel";
-import { CardSkeleton } from "../components/Skeletons";
+import {
+  RecordTabSkeleton,
+  RecordingsListSkeleton,
+  RecordingsTabSkeleton,
+  TranscriptPanelSkeleton,
+} from "../components/Skeletons";
 import {
   useRecordingActive,
+  useRecordingDetails,
   useRecordingPeaks,
   useRecordingStart,
   useRecordingStop,
@@ -189,7 +195,7 @@ function RecordingsTab({
           </Tooltip>
         </Box>
         <Box sx={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
-          {isPending && <CardSkeleton />}
+          {isPending && <RecordingsListSkeleton />}
           {data &&
             groups.map(([day, items]) => (
               <Box key={day}>
@@ -405,7 +411,9 @@ function RecorderRightPanel({
   selectedId: number | null;
   recordings: VoiceRecordingInfo[];
 }) {
-  const recording = recordings.find((r) => r.id === selectedId) ?? null;
+  const recordingFromList = recordings.find((r) => r.id === selectedId) ?? null;
+  const { data: details } = useRecordingDetails(guildId, selectedId);
+  const recording = details ?? recordingFromList;
   const { data: segments, isPending } = useRecordingTranscript(guildId, selectedId);
   const { data: peaksData } = useRecordingPeaks(guildId, selectedId, "mixed");
 
@@ -418,8 +426,8 @@ function RecorderRightPanel({
       </Box>
     );
   }
-  if (isPending || !recording) {
-    return <CardSkeleton />;
+  if ((isPending && !recording) || !recording) {
+    return <TranscriptPanelSkeleton />;
   }
   return (
     <TranscriptPanel
@@ -527,11 +535,15 @@ export function RecorderPage() {
     queryFn: () => api.recorderMyChannel(gid),
     enabled: gid !== "" && !active,
   });
-  const { data: voiceChannels } = useQuery({
+  const { data: rawVoiceChannels } = useQuery({
     queryKey: ["recorder-channels", gid],
     queryFn: () => api.voiceChannels(gid),
     enabled: gid !== "" && !active && !myChannel,
   });
+  const voiceChannels = useMemo(
+    () => (rawVoiceChannels ?? []).filter((c) => !c.name.toLowerCase().includes("__hidden")),
+    [rawVoiceChannels],
+  );
   // Tab from the URL, like the player page (browser back works).
   const tab: RecorderTab = location.pathname.endsWith("/list") ? "recordings" : "record";
   const onTab = useCallback(
@@ -574,7 +586,7 @@ export function RecorderPage() {
   if (loading) {
     return (
       <AppShell me={me} back title="Recorder" leftNav={recorderNav} scroll={false} rightTitle="Recorder">
-        <CardSkeleton />
+        {tab === "record" ? <RecordTabSkeleton /> : <RecordingsTabSkeleton />}
       </AppShell>
     );
   }

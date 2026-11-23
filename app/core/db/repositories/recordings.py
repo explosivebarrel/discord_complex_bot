@@ -226,6 +226,17 @@ class RecordingsRepoMixin(BaseRepoMixin):
             await session.commit()
             return True
 
+    async def get_stale_recordings(self) -> list[dict[str, Any]]:
+        async with self.session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(VoiceRecording).where(
+                        VoiceRecording.status.in_(("recording", "queued", "transcribing"))
+                    )
+                )
+            ).scalars().all()
+            return [self._recording_dict(r) for r in rows]
+
     async def fail_stale_recordings(self) -> int:
         async with self.session_factory() as session:
             try:
