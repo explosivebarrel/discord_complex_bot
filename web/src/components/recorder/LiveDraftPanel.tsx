@@ -16,10 +16,12 @@ export function LiveDraftPanel({
   segments,
   enabled,
   onEnable,
+  active = true,
 }: {
   segments: DraftSegment[];
   enabled: boolean;
   onEnable: (on: boolean) => void;
+  active?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement | null>(null);
 
@@ -34,13 +36,15 @@ export function LiveDraftPanel({
         <Typography variant="overline" sx={{ color: "text.secondary" }}>
           Live draft
         </Typography>
-        <Chip
-          size="small"
-          label={enabled ? "receiving" : "paused"}
-          color={enabled ? "success" : "default"}
-          onClick={() => onEnable(!enabled)}
-          sx={{ cursor: "pointer" }}
-        />
+        {active && (
+          <Chip
+            size="small"
+            label={enabled ? "receiving" : "paused"}
+            color={enabled ? "success" : "default"}
+            onClick={() => onEnable(!enabled)}
+            sx={{ cursor: "pointer" }}
+          />
+        )}
       </Box>
       <Box
         ref={boxRef}
@@ -54,8 +58,10 @@ export function LiveDraftPanel({
         }}
       >
         {segments.length === 0 ? (
-          <Typography variant="body2" sx={{ color: "text.secondary", px: 0.5 }}>
-            {enabled
+          <Typography variant="body2" sx={{ color: "text.secondary", px: 0.5, py: 1 }}>
+            {!active
+              ? "No recording in progress. Press the REC button in the dock below to begin recording."
+              : enabled
               ? "Waiting for speech… draft lines appear a few seconds after each utterance."
               : "Live draft is paused. Toggle the subtitles button in the dock (or the chip above) to receive rough in-flight lines."}
           </Typography>

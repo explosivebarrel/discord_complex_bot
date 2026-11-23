@@ -243,13 +243,36 @@ class RecordingsRepoMixin(BaseRepoMixin):
             except Exception:
                 pass
 
-            result = await session.execute(
-                update(VoiceRecording)
-                .where(VoiceRecording.status.in_(("recording", "queued", "transcribing")))
-                .values(status="failed", error="Interrupted by a bot restart.", ended_at=utcnow())
-            )
+            stale_rows = (
+                await session.execute(
+                    select(VoiceRecording.id).where(
+                        VoiceRecording.status.in_(("recording", "queued", "transcribing"))
+                    )
+                )
+            ).scalars().all()
+
+            for rid in stale_rows:
+                seg_count = (
+                    await session.execute(
+                        select(func.count(VoiceRecordingSegment.id)).where(
+                            VoiceRecordingSegment.recording_id == rid
+                        )
+                    )
+                ).scalar() or 0
+                if seg_count > 0:
+                    await session.execute(
+                        update(VoiceRecording)
+                        .where(VoiceRecording.id == rid)
+                        .values(status="done", error="")
+                    )
+                else:
+                    await session.execute(
+                        update(VoiceRecording)
+                        .where(VoiceRecording.id == rid)
+                        .values(status="failed", error="Interrupted by a bot restart.", ended_at=utcnow())
+                    )
             await session.commit()
-            return result.rowcount
+            return len(stale_rows)
 
     @staticmethod
     def _recording_dict(row: VoiceRecording) -> dict[str, Any]:

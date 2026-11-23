@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Badge,
@@ -12,13 +12,11 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControlLabel,
   IconButton,
   InputAdornment,
   Pagination,
   ListItemButton,
   ListItemText,
-  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -297,14 +295,15 @@ function RecordingsFiltersModal({
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>Filters</DialogTitle>
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
-        <Typography variant="overline" sx={{ color: "text.secondary" }}>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2.5, pt: "12px !important" }}>
+        <Typography variant="overline" sx={{ color: "text.secondary", mb: -1.5 }}>
           Date range
         </Typography>
         <Box sx={{ display: "flex", gap: 2 }}>
           <TextField
             size="small"
             type="date"
+            label="From"
             fullWidth
             value={local.started_after?.slice(0, 10) ?? ""}
             onChange={(e) =>
@@ -315,6 +314,7 @@ function RecordingsFiltersModal({
           <TextField
             size="small"
             type="date"
+            label="To"
             fullWidth
             value={local.started_before?.slice(0, 10) ?? ""}
             onChange={(e) =>
@@ -323,56 +323,54 @@ function RecordingsFiltersModal({
             slotProps={{ inputLabel: { shrink: true } }}
           />
         </Box>
-        <Typography variant="overline" sx={{ color: "text.secondary" }}>
+
+        <Typography variant="overline" sx={{ color: "text.secondary", mb: -1.5 }}>
           Duration (seconds)
         </Typography>
         <Box sx={{ display: "flex", gap: 2 }}>
           <TextField
             size="small"
             type="number"
-            placeholder="min"
+            label="Min seconds"
             fullWidth
             value={local.min_duration_s ?? ""}
             onChange={(e) => setLocal({ ...local, min_duration_s: e.target.value ? Number(e.target.value) : undefined })}
+            slotProps={{ inputLabel: { shrink: true } }}
           />
           <TextField
             size="small"
             type="number"
-            placeholder="max"
+            label="Max seconds"
             fullWidth
             value={local.max_duration_s ?? ""}
             onChange={(e) => setLocal({ ...local, max_duration_s: e.target.value ? Number(e.target.value) : undefined })}
+            slotProps={{ inputLabel: { shrink: true } }}
           />
         </Box>
-        <Typography variant="overline" sx={{ color: "text.secondary" }}>
-          Status
-        </Typography>
+
         <TextField
           size="small"
           select
+          label="Status"
           value={local.status ?? ""}
           onChange={(e) => setLocal({ ...local, status: e.target.value || undefined })}
-          slotProps={{ select: { native: true } as never }}
+          slotProps={{ select: { native: true } as never, inputLabel: { shrink: true } }}
         >
-          <option value="">Any</option>
-          <option value="done">Ready</option>
+          <option value="">All statuses</option>
+          <option value="done">Ready (transcribed)</option>
           <option value="failed">Failed</option>
-          <option value="queued">Queued</option>
+          <option value="queued">Queued for transcription</option>
           <option value="transcribing">Transcribing</option>
-          <option value="recording">Recording</option>
+          <option value="recording">In progress</option>
         </TextField>
-        <Typography variant="overline" sx={{ color: "text.secondary" }}>
-          Participant (user id)
-        </Typography>
+
         <TextField
           size="small"
-          type="number"
+          label="Participant (Username or User ID)"
+          placeholder="Filter by speaker"
           value={local.participant ?? ""}
           onChange={(e) => setLocal({ ...local, participant: e.target.value ? e.target.value : undefined })}
-        />
-        <FormControlLabel
-          control={<Switch checked={local.status === "done"} onChange={(e) => setLocal({ ...local, status: e.target.checked ? "done" : undefined })} />}
-          label="Only ready recordings"
+          slotProps={{ inputLabel: { shrink: true } }}
         />
       </DialogContent>
       <DialogActions>
@@ -441,6 +439,7 @@ export function RecorderPage() {
   const { guildId } = useParams<{ guildId: string }>();
   const gid = guildId ?? "";
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const { me, loading } = useAuth();
   const [filters, setFilters] = useState<RecordingFilters>({});
 
@@ -464,11 +463,15 @@ export function RecorderPage() {
       } else if (e.type === "recording_draft") {
         setDrafts((prev) => [...prev, ...e.segments]);
         if (e.segments.length) draftSeqRef.current = e.segments[e.segments.length - 1].seq;
-      } else if (e.type === "recording_state" && e.state === null) {
-        setSpeaking(new Set());
+      } else if (e.type === "recording_state") {
+        qc.setQueryData(["recording-active", gid], e.state);
+        qc.invalidateQueries({ queryKey: ["recordings", gid] });
+        if (e.state === null) {
+          setSpeaking(new Set());
+        }
       }
     },
-    [],
+    [gid, qc],
   );
   useRecorderEvents(gid, onRecorderEvent);
 
@@ -582,6 +585,7 @@ export function RecorderPage() {
         segments={drafts}
         enabled={liveTranscript && active !== null}
         onEnable={setLiveTranscript}
+        active={active !== null}
       />
     ) : undefined;
 

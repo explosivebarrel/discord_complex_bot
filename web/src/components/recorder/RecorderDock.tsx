@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Box,
+  Button,
   Collapse,
   IconButton,
   TextField,
   Tooltip,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+import { alpha, useTheme } from "@mui/material/styles";
 import { useAppTheme } from "../../themes/AppThemeContext";
 import { useGlassIsland } from "../glass/glassRegistry";
 import { surfaceStyle } from "../../themes/buildTheme";
@@ -99,8 +100,11 @@ export function RecorderDockSlot({
   const [picked, setPicked] = useState("");
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const { glassWebgl, glassTuning } = useAppTheme();
+  const theme = useTheme();
   const fabFrost = glassTuning.fabFrost;
   const fabKind = fabFrost ? "panel" : "lens";
+  const fabTint = fabFrost ? glassTuning.fabTint : glassTuning.lensTint;
+  const fabTintAlpha = fabFrost ? glassTuning.fabTintAlpha : glassTuning.lensTintAlpha;
 
   useEffect(() => {
     const id = requestAnimationFrame(() => setMounted(true));
@@ -156,30 +160,32 @@ export function RecorderDockSlot({
     <Box ref={slotRef}>
       {/* Collapsed state: a narrow settings pill above the dock. */}
       {!recording && (
-        <Box sx={{ ml: { xs: 6.5, md: 7.5 }, mb: 1 }}>
-          <Tooltip title={fieldsOpen ? "Hide recording settings" : "Recording settings (title, prompt, language)"}>
-            <IconButton
-              onClick={() => setFieldsOpen(!fieldsOpen)}
-              aria-label="Recording settings"
-              sx={{
-                borderRadius: "999px",
-                ...(fieldsOpen
-                  ? { bgcolor: "action.selected", color: "primary.main" }
-                  : { bgcolor: "action.hover", color: "text.secondary" }),
-              }}
-              size="small"
-            >
-              <MsIcon name="tune" fontSize={20} />
-            </IconButton>
-          </Tooltip>
+        <Box sx={{ mx: { xs: 1.5, md: 3 }, mb: 1, display: "flex", alignItems: "center" }}>
+          <Button
+            size="small"
+            variant={fieldsOpen ? "tonal" : "outlined"}
+            startIcon={<MsIcon name="tune" fontSize={18} />}
+            onClick={() => setFieldsOpen(!fieldsOpen)}
+            sx={{
+              borderRadius: "999px",
+              textTransform: "none",
+              py: 0.5,
+              px: 1.5,
+              fontSize: "0.8125rem",
+              ...(fieldsOpen
+                ? { bgcolor: "action.selected", color: "primary.main", borderColor: "transparent" }
+                : { color: "text.secondary", borderColor: alpha(theme.palette.divider, 0.6) }),
+            }}
+          >
+            {fieldsOpen ? "Hide recording settings" : "Recording settings"}
+          </Button>
         </Box>
       )}
-      {/* Expanded settings card. */}
+      {/* Expanded settings card above the dock. */}
       <Collapse in={fieldsOpen && !recording}>
         <Box
           sx={(t) => ({
             mx: { xs: 1.5, md: 3 },
-            ml: { xs: 5.5, md: 6.5 },
             mb: 1.5,
             borderRadius: "16px",
             px: 2,
@@ -200,20 +206,23 @@ export function RecorderDockSlot({
             <TextField
               size="small"
               fullWidth
-              placeholder="Title — defaults to the channel name"
+              label="Title"
+              placeholder="Defaults to the channel name"
               value={fields.title}
               onChange={(e) => onFieldsChange({ ...fields, title: e.target.value })}
               sx={{ flex: 1 }}
+              slotProps={{ inputLabel: { shrink: true } }}
             />
             <TextField
               select
               size="small"
+              label="Language"
               value={fields.language}
               onChange={(e) => onFieldsChange({ ...fields, language: e.target.value })}
               sx={{ width: { xs: 140, sm: 180, md: 220 }, flexShrink: 0 }}
               slotProps={{
                 select: { native: true } as never,
-                input: { startAdornment: null },
+                inputLabel: { shrink: true },
               }}
             >
               {LANGUAGES.map(([code, label]) => (
@@ -231,9 +240,11 @@ export function RecorderDockSlot({
             multiline
             minRows={2}
             maxRows={8}
-            placeholder="Whisper prompt — names, terms, context, custom vocabulary…"
+            label="Whisper prompt"
+            placeholder="Names, terms, context, custom vocabulary…"
             value={fields.prompt}
             onChange={(e) => onFieldsChange({ ...fields, prompt: e.target.value })}
+            slotProps={{ inputLabel: { shrink: true } }}
             sx={{
               width: "100%",
               "& .MuiInputBase-root": {
@@ -247,32 +258,115 @@ export function RecorderDockSlot({
         </Box>
       </Collapse>
 
-      {/* The dock itself. */}
+      {/* The floating dock itself at bottom: matches PlayerDock geometry and glass styling. */}
       <Box
         ref={dockRef}
         sx={(t) => ({
           position: "relative",
-          ml: { xs: 5.5, md: 6.5 },
-          mr: { xs: 1.5, md: 3 },
+          mx: { xs: 1.5, md: 3 },
           mb: { xs: 2, md: 3 },
           borderRadius: "20px",
-          pl: { xs: 5.5, md: 6.5 },
-          pr: { xs: 1.5, md: 3 },
-          py: 1.5,
+          px: { xs: 1.5, md: 2.5 },
+          py: 1.25,
           boxShadow: glassWebgl ? "none" : "0 12px 32px rgba(0,0,0,.30)",
           ...(glassWebgl ? { bgcolor: "transparent" } : surfaceStyle(t, t.palette.m3.surfaceContainerLow, "card")),
         })}
       >
+        {/* Dock sheen animation layer (identical to PlayerDock) */}
+        <Box sx={{ position: "absolute", inset: 0, borderRadius: "inherit", overflow: "hidden", pointerEvents: "none", zIndex: 1 }}>
+          <Box
+            sx={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              width: "34%",
+              background: "linear-gradient(105deg, transparent, rgba(255,255,255,0.09), transparent)",
+              transform: "translateX(-150%) skewX(-18deg)",
+              animation: "dock-sheen 11s ease-in-out infinite",
+              "@keyframes dock-sheen": {
+                "0%, 55%": { transform: "translateX(-150%) skewX(-18deg)" },
+                "85%, 100%": { transform: "translateX(400%) skewX(-18deg)" },
+              },
+              "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+            }}
+          />
+        </Box>
+
         <Box
           sx={{
             position: "relative",
-            zIndex: 1,
+            zIndex: 2,
             display: "flex",
             alignItems: "center",
             gap: { xs: 1.5, md: 2.5 },
             minHeight: 56,
           }}
         >
+          {/* Left FAB: Single Start / Stop toggle, never disabled, styled identically to PlayerDock FAB */}
+          <Tooltip
+            title={recording ? "Stop recording" : startChannel ? "Start recording" : "Pick a voice channel first"}
+          >
+            <IconButton
+              ref={fabRef}
+              onClick={handleToggle}
+              aria-label={recording ? "Stop recording" : "Start recording"}
+              sx={(t) => ({
+                width: 56,
+                height: 56,
+                borderRadius: "999px",
+                flexShrink: 0,
+                position: "relative",
+                transition: "all .2s ease",
+                ...(t.surface.islands
+                  ? glassWebgl
+                    ? fabFrost
+                      ? {
+                          bgcolor: alpha(recording ? t.palette.error.main : fabTint, fabTintAlpha),
+                          backdropFilter: `blur(${glassTuning.fabBlur}px)`,
+                          WebkitBackdropFilter: `blur(${glassTuning.fabBlur}px)`,
+                          boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.25)}`,
+                          color: recording ? t.palette.error.contrastText : t.palette.m3.onSurface,
+                          "&:hover": {
+                            bgcolor: alpha(recording ? t.palette.error.main : fabTint, Math.min(fabTintAlpha + 0.15, 1)),
+                          },
+                        }
+                      : {
+                          bgcolor: alpha(recording ? t.palette.error.main : fabTint, fabTintAlpha),
+                          color: recording ? t.palette.error.contrastText : t.palette.m3.onSurface,
+                          "&:hover": {
+                            bgcolor: alpha(recording ? t.palette.error.main : fabTint, Math.min(fabTintAlpha + 0.15, 1)),
+                          },
+                        }
+                    : {
+                        bgcolor: alpha(recording ? t.palette.error.main : t.palette.primary.main, 0.42),
+                        color: (recording ? t.palette.error : t.palette.primary).contrastText,
+                        boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.3)}, 0 6px 20px rgba(0,0,0,.45)`,
+                        "&:hover": {
+                          bgcolor: alpha(recording ? t.palette.error.main : t.palette.primary.main, 0.55),
+                        },
+                      }
+                  : {
+                      bgcolor: recording ? "error.main" : "primary.main",
+                      color: recording ? "error.contrastText" : "primary.contrastText",
+                      boxShadow: t.palette.mode === "dark" ? "0 6px 16px rgba(0,0,0,.4)" : "0 6px 16px rgba(0,0,0,.18)",
+                      "&:hover": {
+                        bgcolor: recording ? "error.main" : "primary.main",
+                        filter: "brightness(1.08)",
+                      },
+                    }),
+              })}
+            >
+              <Box component="span" sx={{ position: "relative", zIndex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                {recording ? (
+                  <Box sx={{ width: 18, height: 18, borderRadius: "3px", bgcolor: "currentColor" }} />
+                ) : (
+                  <IconMic fontSize={26} />
+                )}
+              </Box>
+            </IconButton>
+          </Tooltip>
+
+          {/* Live timer display */}
           <Typography
             sx={{
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
@@ -285,6 +379,8 @@ export function RecorderDockSlot({
           >
             {timer}
           </Typography>
+
+          {/* REC pulse indicator */}
           {recording && (
             <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.85, height: 20 }}>
               <Box
@@ -317,15 +413,17 @@ export function RecorderDockSlot({
               </Typography>
             </Box>
           )}
+
           <Box sx={{ flex: 1 }} />
-          {!recording && !myChannel && (
+
+          {/* Voice channel picker (dropdown) */}
+          {!recording && channels.length > 0 && (
             <TextField
               select
               size="small"
-              placeholder="Channel"
-              value={picked || channels[0]?.id || ""}
+              value={picked || myChannel?.channel_id || channels[0]?.id || ""}
               onChange={(e) => setPicked(e.target.value)}
-              sx={{ minWidth: 180 }}
+              sx={{ minWidth: { xs: 140, sm: 190 } }}
               slotProps={{
                 select: { native: true } as never,
                 input: { startAdornment: null },
@@ -333,11 +431,13 @@ export function RecorderDockSlot({
             >
               {channels.map((c) => (
                 <option key={c.id} value={c.id}>
-                  #{c.name}
+                  🎙 #{c.name}
                 </option>
               ))}
             </TextField>
           )}
+
+          {/* Channel status & size info */}
           <Box sx={{ display: { xs: "none", md: "flex" }, flexDirection: "column", alignItems: "flex-end", gap: 0.25 }}>
             <Typography variant="body2" sx={{ display: "flex", alignItems: "center", gap: 0.5, color: "text.secondary" }}>
               <MsIcon name="graphic_eq" fontSize={16} />
@@ -348,6 +448,8 @@ export function RecorderDockSlot({
               {sizeLabel} on disk
             </Typography>
           </Box>
+
+          {/* Live transcript toggle */}
           <Tooltip title={liveTranscript ? "Live transcript on" : "Live transcript off"}>
             <IconButton
               onClick={() => onLiveTranscriptToggle(!liveTranscript)}
@@ -363,67 +465,6 @@ export function RecorderDockSlot({
             </IconButton>
           </Tooltip>
         </Box>
-        {/* The single REC/Stop toggle protrudes through the LEFT edge.
-            Style mirrors the player's play FAB (glass lens / frost panel /
-            primary fallback) and the button never disables. */}
-        <Tooltip
-          title={recording ? "Stop recording" : startChannel ? "Start recording" : "Pick a voice channel first"}
-        >
-          <IconButton
-            ref={fabRef}
-            onClick={handleToggle}
-            aria-label={recording ? "Stop recording" : "Start recording"}
-            sx={(t) => ({
-              position: "absolute",
-              left: -28,
-              top: "50%",
-              transform: "translateY(-50%)",
-              width: 60,
-              height: 60,
-              borderRadius: "999px",
-              zIndex: 2,
-              ...(t.surface.islands
-                ? glassWebgl
-                  ? fabFrost
-                    ? {
-                        bgcolor: alpha(glassTuning.fabTint, glassTuning.fabTintAlpha),
-                        backdropFilter: `blur(${glassTuning.fabBlur}px)`,
-                        WebkitBackdropFilter: `blur(${glassTuning.fabBlur}px)`,
-                        boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.25)}`,
-                        color: t.palette.m3.onSurface,
-                        "&:hover": { bgcolor: alpha(glassTuning.fabTint, Math.min(glassTuning.fabTintAlpha + 0.15, 1)) },
-                      }
-                    : {
-                        bgcolor: alpha(glassTuning.fabTint, glassTuning.fabTintAlpha),
-                        color: t.palette.m3.onSurface,
-                        "&:hover": { bgcolor: alpha(glassTuning.fabTint, Math.min(glassTuning.fabTintAlpha + 0.15, 1)) },
-                      }
-                  : {
-                      bgcolor: alpha(t.palette.primary.main, 0.42),
-                      color: t.palette.primary.contrastText,
-                      boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.3)}, 0 6px 20px rgba(0,0,0,.45)`,
-                      "&:hover": { bgcolor: alpha(t.palette.primary.main, 0.55) },
-                    }
-                : {
-                    bgcolor: "primary.main",
-                    color: "primary.contrastText",
-                    boxShadow: t.palette.mode === "dark" ? "0 6px 16px rgba(0,0,0,.4)" : "0 6px 16px rgba(0,0,0,.18)",
-                    "&:hover": { bgcolor: "primary.main", filter: "brightness(1.08)" },
-                  }),
-              ...(recording
-                ? { "& span": { color: t.palette.error.main } }
-                : {}),
-            })}
-          >
-            <Box component="span" sx={{ position: "relative", zIndex: 1, display: "flex" }}>
-              {recording ? (
-                <Box sx={{ width: 20, height: 20, borderRadius: "4px", bgcolor: "currentColor" }} />
-              ) : (
-                <IconMic fontSize={26} />
-              )}
-            </Box>
-          </IconButton>
-        </Tooltip>
       </Box>
     </Box>
   );

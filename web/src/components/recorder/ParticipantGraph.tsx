@@ -389,6 +389,7 @@ export function ParticipantGraph({
           onPointerMove={onNodePointerMove(p.user_id)}
           onPointerUp={onNodePointerUp}
           onPointerCancel={onNodePointerUp}
+          onDragStart={(e) => e.preventDefault()}
           sx={{
             position: "absolute",
             top: 0,
@@ -396,7 +397,7 @@ export function ParticipantGraph({
             width: NODE_R * 2,
             height: NODE_R * 2,
             borderRadius: "50%",
-            border: "2px solid",
+            border: "2.5px solid",
             borderColor: alpha(theme.palette.divider, 0.8),
             display: "flex",
             alignItems: "center",
@@ -406,11 +407,21 @@ export function ParticipantGraph({
             transition: "box-shadow .2s, border-color .2s",
             willChange: "transform",
             userSelect: "none",
+            WebkitUserSelect: "none",
             "&:active": { cursor: "grabbing" },
           }}
         >
           <Tooltip title={p.username} placement="top">
-            <Avatar src={p.avatar_url ?? undefined} sx={{ width: 50, height: 50, pointerEvents: "none" }}>
+            <Avatar
+              src={p.avatar_url ?? undefined}
+              slotProps={{ img: { draggable: false, style: { userSelect: "none", pointerEvents: "none" } } as never }}
+              sx={{
+                width: NODE_R * 2 - 6,
+                height: NODE_R * 2 - 6,
+                pointerEvents: "none",
+                userSelect: "none",
+              }}
+            >
               {p.username.slice(0, 1)}
             </Avatar>
           </Tooltip>

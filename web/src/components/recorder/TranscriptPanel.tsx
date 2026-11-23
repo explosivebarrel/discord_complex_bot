@@ -328,7 +328,7 @@ export function TranscriptPanel({
           >
             <Chip
               size="small"
-              icon={<MsIcon name={wordHighlight ? "record_voice_over" : "notes"} fontSize={16} />}
+              icon={<MsIcon name={wordHighlight ? "mic" : "lyrics"} fontSize={16} />}
               label={wordHighlight ? "Words" : "Phrases"}
               color={wordHighlight ? "primary" : "default"}
               variant={wordHighlight ? "filled" : "outlined"}
