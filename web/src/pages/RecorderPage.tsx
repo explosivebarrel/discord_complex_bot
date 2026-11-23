@@ -46,6 +46,7 @@ import {
 import { TranscriptPanel } from "../components/recorder/TranscriptPanel";
 import { useMediaQuery } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
+import { FilterList, RadioButtonChecked } from "@mui/icons-material";
 import { useAuth } from "../useAuth";
 import { useFeedback } from "../components/Feedback";
 import { AppShell } from "../components/AppShell";
@@ -84,7 +85,7 @@ function RecordTab({
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, p: 3 }}>
           <Card sx={{ maxWidth: 480, width: "100%" }}>
             <CardContent sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1.5, textAlign: "center" }}>
-              <MsIcon name="radio_button_checked" fontSize={44} />
+              <RadioButtonChecked sx={{ fontSize: 44 }} />
               <Typography variant="h6">No active recording</Typography>
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 Press the REC button in the dock below (or use <code>/record start</code>) while
@@ -189,7 +190,7 @@ function RecordingsTab({
           <Tooltip title="Filters">
             <IconButton onClick={() => setFiltersOpen(true)} aria-label="Filters">
               <Badge badgeContent={activeFilterCount(filters)} color="primary">
-                <MsIcon name="filter_list" fontSize={22} />
+                <FilterList sx={{ fontSize: 22 }} />
               </Badge>
             </IconButton>
           </Tooltip>

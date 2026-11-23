@@ -17,8 +17,8 @@ import {
   Typography,
 } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
+import { Headphones, Refresh } from "@mui/icons-material";
 import { IconLyrics, IconMic, IconMoreHoriz, IconPause, IconPlayArrow, IconSearch } from "../icons";
-import { MsIcon } from "../MsIcon";
 import { useDeleteRecording, useRetranscribeRange, useRetranscribeRecording } from "../../queries";
 import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
 
@@ -529,7 +529,7 @@ export function TranscriptPanel({
             <Button
               size="small"
               variant="outlined"
-              startIcon={<MsIcon name="headphones" fontSize={18} />}
+              startIcon={<Headphones sx={{ fontSize: 18 }} />}
               onClick={() => setTracksModalOpen(true)}
               sx={{ textTransform: "none", borderRadius: "8px" }}
             >
@@ -604,7 +604,7 @@ export function TranscriptPanel({
               <Button
                 size="small"
                 variant="outlined"
-                startIcon={<MsIcon name="refresh" fontSize={18} />}
+                startIcon={<Refresh sx={{ fontSize: 18 }} />}
                 disabled={retranscribeAll.isPending}
                 onClick={() => retranscribeAll.mutate({ id: recording.id })}
               >

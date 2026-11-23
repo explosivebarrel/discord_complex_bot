@@ -9,6 +9,7 @@ import {
   Typography,
 } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
+import { Subtitles, SubtitlesOff } from "@mui/icons-material";
 import { useAppTheme } from "../../themes/AppThemeContext";
 import { useGlassIsland } from "../glass/glassRegistry";
 import { surfaceStyle } from "../../themes/buildTheme";
@@ -496,7 +497,7 @@ export function RecorderDockSlot({
               }}
               aria-label="Toggle live transcript"
             >
-              <MsIcon name={liveTranscript ? "subtitles" : "subtitles_off"} fontSize={22} />
+              {liveTranscript ? <Subtitles sx={{ fontSize: 22 }} /> : <SubtitlesOff sx={{ fontSize: 22 }} />}
             </IconButton>
           </Tooltip>
         </Box>
