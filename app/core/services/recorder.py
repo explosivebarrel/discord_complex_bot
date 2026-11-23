@@ -793,15 +793,22 @@ class RecorderService:
         processed = session.draft_chunk_cursor
         while True:
             await asyncio.sleep(1)
+            sink = session.sink
+            meta = list(getattr(sink, "_chunks_meta", [])) if sink else []
             if self.draft_subscribers.get(session.guild_id, 0) <= 0:
+                # Nobody is subscribed to live drafts: keep cursor at the tip so
+                # we don't backfill ancient chunks when someone opens the tab later!
+                processed = len(meta)
+                session.draft_chunk_cursor = processed
                 continue
             if session.vc is None or not session.vc.is_connected():
                 return
-            sink = session.sink
-            meta = list(getattr(sink, "_chunks_meta", []))
             new_chunks = meta[processed:]
             if not new_chunks:
                 continue
+            # Real-time guarantee: cap to the latest 2 chunks so we never lag behind live speech
+            if len(new_chunks) > 2:
+                new_chunks = new_chunks[-2:]
             processed = len(meta)
             session.draft_chunk_cursor = processed
             model = await self._get_live_model()

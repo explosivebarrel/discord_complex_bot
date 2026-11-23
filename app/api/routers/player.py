@@ -220,7 +220,17 @@ async def voice_channels(
     guild = bot.get_guild(guild_id)
     if guild is None:
         raise HTTPException(status_code=404, detail="Bot is not on this server")
-    return [{"id": str(ch.id), "name": ch.name, "user_limit": ch.user_limit} for ch in guild.voice_channels]
+    member = guild.get_member(user.discord_id) if user and user.discord_id else None
+    result = []
+    for ch in guild.voice_channels:
+        if ch.name.strip().lower().startswith("__hidden"):
+            continue
+        if member is not None:
+            perms = ch.permissions_for(member)
+            if not perms.view_channel:
+                continue
+        result.append({"id": str(ch.id), "name": ch.name, "user_limit": ch.user_limit})
+    return result
 
 
 @router.post("/join")
@@ -300,6 +310,10 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     draft_subscribed = False
     try:
         await websocket.send_json({"type": "state", "state": await music.get_state(guild_id)})
+        if recorder is not None:
+            await websocket.send_json(
+                {"type": "recording_state", "state": recorder.active_payload(guild_id)}
+            )
         while True:
             raw = await websocket.receive_text()
             # Draft-transcription opt-in: the Recorder page toggles this on

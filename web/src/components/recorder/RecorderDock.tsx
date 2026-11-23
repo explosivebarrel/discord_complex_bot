@@ -310,55 +310,90 @@ export function RecorderDockSlot({
               ref={fabRef}
               onClick={handleToggle}
               aria-label={recording ? "Stop recording" : "Start recording"}
-              sx={(t) => ({
-                width: 56,
-                height: 56,
-                borderRadius: "999px",
-                flexShrink: 0,
-                position: "relative",
-                transition: "all .2s ease",
-                ...(t.surface.islands
-                  ? glassWebgl
-                    ? fabFrost
-                      ? {
-                          bgcolor: alpha(recording ? t.palette.error.main : fabTint, fabTintAlpha),
-                          backdropFilter: `blur(${glassTuning.fabBlur}px)`,
-                          WebkitBackdropFilter: `blur(${glassTuning.fabBlur}px)`,
-                          boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.25)}`,
-                          color: recording ? t.palette.error.contrastText : t.palette.m3.onSurface,
-                          "&:hover": {
-                            bgcolor: alpha(recording ? t.palette.error.main : fabTint, Math.min(fabTintAlpha + 0.15, 1)),
-                          },
-                        }
+              sx={(t) => {
+                const recBg = t.palette.error.main;
+                return {
+                  width: 56,
+                  height: 56,
+                  borderRadius: "999px",
+                  flexShrink: 0,
+                  position: "relative",
+                  transition: "all .2s ease",
+                  ...(recording
+                    ? {
+                        // High-contrast stop button: rich vivid red with pure white square & neon glow
+                        bgcolor: recBg,
+                        color: "#FFFFFF",
+                        boxShadow: `0 0 20px ${alpha(recBg, 0.65)}, inset 0 1px 0 rgba(255,255,255,0.35)`,
+                        "&:hover": {
+                          bgcolor: recBg,
+                          filter: "brightness(1.15)",
+                          boxShadow: `0 0 26px ${alpha(recBg, 0.85)}, inset 0 1px 0 rgba(255,255,255,0.5)`,
+                        },
+                      }
+                    : t.surface.islands
+                    ? glassWebgl
+                      ? fabFrost
+                        ? {
+                            bgcolor: alpha(fabTint, fabTintAlpha),
+                            backdropFilter: `blur(${glassTuning.fabBlur}px)`,
+                            WebkitBackdropFilter: `blur(${glassTuning.fabBlur}px)`,
+                            boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.25)}`,
+                            color: t.palette.m3.onSurface,
+                            "&:hover": {
+                              bgcolor: alpha(fabTint, Math.min(fabTintAlpha + 0.15, 1)),
+                            },
+                          }
+                        : {
+                            bgcolor: alpha(fabTint, fabTintAlpha),
+                            color: t.palette.m3.onSurface,
+                            "&:hover": {
+                              bgcolor: alpha(fabTint, Math.min(fabTintAlpha + 0.15, 1)),
+                            },
+                          }
                       : {
-                          bgcolor: alpha(recording ? t.palette.error.main : fabTint, fabTintAlpha),
-                          color: recording ? t.palette.error.contrastText : t.palette.m3.onSurface,
+                          bgcolor: alpha(t.palette.primary.main, 0.42),
+                          color: t.palette.primary.contrastText,
+                          boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.3)}, 0 6px 20px rgba(0,0,0,.45)`,
                           "&:hover": {
-                            bgcolor: alpha(recording ? t.palette.error.main : fabTint, Math.min(fabTintAlpha + 0.15, 1)),
+                            bgcolor: alpha(t.palette.primary.main, 0.55),
                           },
                         }
                     : {
-                        bgcolor: alpha(recording ? t.palette.error.main : t.palette.primary.main, 0.42),
-                        color: (recording ? t.palette.error : t.palette.primary).contrastText,
-                        boxShadow: `inset 0 1px 0 ${alpha("#FFFFFF", 0.3)}, 0 6px 20px rgba(0,0,0,.45)`,
+                        bgcolor: "primary.main",
+                        color: "primary.contrastText",
+                        boxShadow:
+                          t.palette.mode === "dark"
+                            ? "0 6px 16px rgba(0,0,0,.4)"
+                            : "0 6px 16px rgba(0,0,0,.18)",
                         "&:hover": {
-                          bgcolor: alpha(recording ? t.palette.error.main : t.palette.primary.main, 0.55),
+                          bgcolor: "primary.main",
+                          filter: "brightness(1.08)",
                         },
-                      }
-                  : {
-                      bgcolor: recording ? "error.main" : "primary.main",
-                      color: recording ? "error.contrastText" : "primary.contrastText",
-                      boxShadow: t.palette.mode === "dark" ? "0 6px 16px rgba(0,0,0,.4)" : "0 6px 16px rgba(0,0,0,.18)",
-                      "&:hover": {
-                        bgcolor: recording ? "error.main" : "primary.main",
-                        filter: "brightness(1.08)",
-                      },
-                    }),
-              })}
+                      }),
+                };
+              }}
             >
-              <Box component="span" sx={{ position: "relative", zIndex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Box
+                component="span"
+                sx={{
+                  position: "relative",
+                  zIndex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
                 {recording ? (
-                  <Box sx={{ width: 18, height: 18, borderRadius: "3px", bgcolor: "currentColor" }} />
+                  <Box
+                    sx={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: "4px",
+                      bgcolor: "#FFFFFF",
+                      boxShadow: "0 1px 4px rgba(0,0,0,0.4)",
+                    }}
+                  />
                 ) : (
                   <IconMic fontSize={26} />
                 )}

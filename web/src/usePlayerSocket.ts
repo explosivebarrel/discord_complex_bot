@@ -74,6 +74,10 @@ function connect(gid: string) {
         msg.type === "recording_speaking" ||
         msg.type === "recording_draft"
       ) {
+        if (msg.type === "recording_state") {
+          clients.get(gid)?.setQueryData(["recording-active", gid], msg.state);
+          clients.get(gid)?.invalidateQueries({ queryKey: ["recordings", gid] });
+        }
         entry.recorderListeners.forEach((fn) => fn(msg as RecorderEvent));
       }
     } catch {
@@ -111,15 +115,17 @@ export function usePlayerSocket(gid: string) {
 /** Subscribe to recorder-side live events (state changes, speaking,
     draft transcript segments) carried over the same guild websocket. */
 export function useRecorderEvents(gid: string, handler: (e: RecorderEvent) => void) {
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!gid) return;
+    clients.set(gid, queryClient);
     const entry = entryFor(gid);
     entry.recorderListeners.add(handler);
     connect(gid);
     return () => {
       entry.recorderListeners.delete(handler);
     };
-  }, [gid, handler]);
+  }, [gid, handler, queryClient]);
 }
 
 /** Fire-and-forget send over the guild socket (draft opt-in lives here). */
