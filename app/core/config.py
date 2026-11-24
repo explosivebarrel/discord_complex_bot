@@ -57,6 +57,7 @@ class Config:
     # Dump raw DAVE frames and their decryption results next to each
     # recording (dave_pre_*.bin / dave_post_*.bin) for offline analysis.
     record_debug: bool = False
+    record_bots: bool = False
     # Number of days to keep heavy raw .wav files before purging them (keeps .opus intact)
     wav_retention_days: int = 7
     recording_max_hours: int = 6
@@ -119,6 +120,7 @@ def load_config() -> Config:
         transcribe_threads=int(os.getenv("TRANSCRIBE_THREADS", "2").strip()),
         recorder_bot_token=_clean_token(os.getenv("RECORDER_BOT_TOKEN")),
         record_debug=os.getenv("RECORD_DEBUG", "").strip().lower() in ("1", "true", "yes"),
+        record_bots=os.getenv("RECORD_BOTS", "").strip().lower() in ("1", "true", "yes"),
         wav_retention_days=int(os.getenv("WAV_RETENTION_DAYS", "7").strip()),
         recording_max_hours=int(os.getenv("RECORDING_MAX_HOURS", "6").strip()),
         recording_min_disk_mb=int(os.getenv("RECORDING_MIN_DISK_MB", "2048").strip()),

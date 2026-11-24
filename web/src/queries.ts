@@ -75,7 +75,10 @@ export function usePlayerState(guildId: string) {
 export function useVoiceChannels(guildId: string) {
   return useQuery({
     queryKey: ["channels", guildId],
-    queryFn: () => api.voiceChannels(guildId),
+    queryFn: async () => {
+      const list = await api.voiceChannels(guildId);
+      return list.filter((c) => !c.name.toLowerCase().includes("__hidden"));
+    },
     enabled: guildId !== "",
     staleTime: 30_000,
   });

@@ -56,10 +56,15 @@ def _load_file_segments(config: Config, guild_id: int, recording_id: int) -> lis
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        segs: list[dict[str, Any]] = []
         if isinstance(data, dict):
-            return data.get("segments", [])
-        if isinstance(data, list):
-            return data
+            segs = data.get("segments", [])
+        elif isinstance(data, list):
+            segs = data
+        for s in segs:
+            if "user_id" in s:
+                s["user_id"] = str(s["user_id"])
+        return segs
     except Exception:
         return None
     return None
@@ -175,7 +180,10 @@ async def recording_details(
         segments = await db.get_segments(recording_id)
     speakers: dict[int, str] = {}
     for seg in segments:
-        speakers.setdefault(seg["user_id"], seg.get("username") or f"user {seg['user_id']}")
+        uid = int(seg["user_id"])
+        name = seg.get("username")
+        if uid not in speakers or (speakers[uid].startswith("user ") and name and not name.startswith("user ")):
+            speakers[uid] = name or f"user {uid}"
     directory = _recording_dir(config, guild_id, recording_id)
     # Speakers with audio on disk (the transcript may lag the files).
     for audio_file in sorted(directory.glob("*.opus")) + sorted(directory.glob("*.wav")):
@@ -186,17 +194,44 @@ async def recording_details(
             speakers.setdefault(uid, f"user {uid}")
         except ValueError:
             pass
-    # Resolve raw fallback names against the guild member cache — files on
-    # disk carry user ids, and interrupted recordings have no transcript.
+    # Resolve raw fallback names against the guild member cache or Discord API
     guild = bot.get_guild(guild_id) if bot else None
     resolved: list[dict[str, Any]] = []
     for uid, name in speakers.items():
         member = guild.get_member(uid) if guild else None
+        user_obj = None
+        if not member and bot:
+            if bot.user and bot.user.id == uid:
+                member = guild.me if guild else None
+            if not member:
+                user_obj = bot.get_user(uid)
+                if not user_obj:
+                    try:
+                        user_obj = await bot.fetch_user(uid)
+                    except Exception:
+                        pass
+
+        display_name = name
+        avatar_url = None
+        is_bot = False
+        if member:
+            display_name = member.display_name
+            avatar_url = member.display_avatar.url if getattr(member, "display_avatar", None) else None
+            is_bot = bool(getattr(member, "bot", False))
+        elif user_obj:
+            display_name = getattr(user_obj, "global_name", None) or getattr(user_obj, "display_name", None) or user_obj.name
+            avatar_url = user_obj.display_avatar.url if getattr(user_obj, "display_avatar", None) else None
+            is_bot = bool(getattr(user_obj, "bot", False))
+        elif bot and bot.user and bot.user.id == uid:
+            display_name = bot.user.display_name or str(bot.user)
+            avatar_url = bot.user.display_avatar.url if getattr(bot.user, "display_avatar", None) else None
+            is_bot = True
+
         resolved.append({
             "user_id": str(uid),
-            "username": name if not name.startswith("user ") and member is None
-            else (member.display_name if member else name),
-            "avatar_url": member.display_avatar.url if member else None,
+            "username": display_name,
+            "avatar_url": avatar_url,
+            "is_bot": is_bot,
         })
     recording["speakers"] = resolved
     recording["has_mixed_audio"] = (directory / "mixed.opus").is_file() or (directory / "mixed.wav").is_file()
@@ -464,6 +499,8 @@ async def recording_transcript(
     segments = _load_file_segments(config, guild_id, recording_id)
     if segments is None:
         segments = await db.get_segments(recording_id)
+    for seg in segments:
+        seg["user_id"] = str(seg["user_id"])
     if fmt == "words":
         # Flat per-word timeline across all speakers — for karaoke-style
         # UIs, seeking and word-level analytics.
@@ -475,7 +512,7 @@ async def recording_transcript(
                         "w": w["w"],
                         "start": w["start"],
                         "end": w["end"],
-                        "user_id": seg["user_id"],
+                        "user_id": str(seg["user_id"]),
                         "username": seg.get("username", ""),
                     }
                 )

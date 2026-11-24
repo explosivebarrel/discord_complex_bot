@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   Checkbox,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -17,8 +18,8 @@ import {
   Typography,
 } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
-import { Headphones, Refresh } from "@mui/icons-material";
-import { IconLyrics, IconMic, IconMoreHoriz, IconPause, IconPlayArrow, IconSearch } from "../icons";
+import { Headphones, Refresh, Mic, Notes, MoreHoriz, Search } from "@mui/icons-material";
+import { IconPause, IconPlayArrow } from "../icons";
 import { useDeleteRecording, useRecordingPeaks, useRetranscribeRange, useRetranscribeRecording } from "../../queries";
 import type { TranscriptSegment, TranscriptWord, VoiceRecordingInfo } from "../../api";
 
@@ -308,7 +309,7 @@ export function TranscriptPanel({
   guildId: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
-  const [speakers, setSpeakers] = useState<{ id: string; name: string; avatar_url?: string | null }[]>([]);
+  const [speakers, setSpeakers] = useState<{ id: string; name: string; avatar_url?: string | null; is_bot?: boolean }[]>([]);
   const [selectedSpeakers, setSelectedSpeakers] = useState<Set<string>>(new Set());
   const [tracksModalOpen, setTracksModalOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -367,17 +368,48 @@ export function TranscriptPanel({
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [activeIdx]);
 
-  // Derive speaker list from transcript + recording metadata (keep IDs as strings!)
+  // Derive speaker list from transcript + recording metadata (keep IDs as strings, deduplicate near snowflakes)
   useEffect(() => {
-    const map = new Map<string, { name: string; avatar_url?: string | null }>();
+    const map = new Map<string, { id: string; name: string; avatar_url?: string | null; is_bot?: boolean }>();
     for (const sp of recording.speakers ?? []) {
-      map.set(String(sp.user_id), { name: sp.username, avatar_url: sp.avatar_url ?? null });
+      const uid = String(sp.user_id);
+      map.set(uid, {
+        id: uid,
+        name: sp.username,
+        avatar_url: sp.avatar_url ?? null,
+        is_bot: (sp as any).is_bot,
+      });
     }
     segments.forEach((s) => {
       const uid = String(s.user_id);
-      if (!map.has(uid)) map.set(uid, { name: s.username || `user ${uid}`, avatar_url: null });
+      const existing = map.get(uid);
+      if (!existing) {
+        // Look for matching speaker by name or close snowflake diff (JS float precision error < 2000)
+        let matched = false;
+        for (const val of map.values()) {
+          const matchName = val.name && s.username && val.name === s.username;
+          let matchSnowflake = false;
+          try {
+            matchSnowflake = Math.abs(Number(BigInt(val.id) - BigInt(uid))) < 2000;
+          } catch {
+            matchSnowflake = false;
+          }
+          if (matchName || matchSnowflake) {
+            if (val.name.startsWith("user ") && s.username && !s.username.startsWith("user ")) {
+              val.name = s.username;
+            }
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          map.set(uid, { id: uid, name: s.username || `user ${uid}`, avatar_url: null });
+        }
+      } else if (existing.name.startsWith("user ") && s.username && !s.username.startsWith("user ")) {
+        existing.name = s.username;
+      }
     });
-    const list = [...map.entries()].map(([id, v]) => ({ id, name: v.name, avatar_url: v.avatar_url }));
+    const list = Array.from(map.values());
     setSpeakers(list);
     setSelectedSpeakers(new Set(list.map((s) => s.id)));
     setScope([0, 1]);
@@ -423,9 +455,9 @@ export function TranscriptPanel({
               variant={wordHighlight ? "contained" : "outlined"}
               startIcon={
                 wordHighlight ? (
-                  <IconMic sx={{ fontSize: "16px !important" }} />
+                  <Mic sx={{ fontSize: "16px !important" }} />
                 ) : (
-                  <IconLyrics sx={{ fontSize: "16px !important" }} />
+                  <Notes sx={{ fontSize: "16px !important" }} />
                 )
               }
               onClick={() => setWordHighlight(!wordHighlight)}
@@ -436,13 +468,13 @@ export function TranscriptPanel({
                 fontSize: "0.75rem",
                 lineHeight: 1,
                 py: 0.5,
-                px: 1.25,
+                pl: 1,
+                pr: 1.25,
                 minHeight: 28,
                 height: 28,
-                gap: 0.5,
                 "& .MuiButton-startIcon": {
-                  mr: 0,
-                  ml: -0.25,
+                  mr: 0.5,
+                  ml: 0,
                 },
               }}
             >
@@ -450,7 +482,7 @@ export function TranscriptPanel({
             </Button>
           </Tooltip>
           <IconButton onClick={(e) => setMenuOpen({ x: e.clientX, y: e.clientY })} aria-label="Recording actions">
-            <IconMoreHoriz />
+            <MoreHoriz />
           </IconButton>
           <Menu
             open={menuOpen !== null}
@@ -648,7 +680,20 @@ export function TranscriptPanel({
                     {stamp(seg.offset_s)}
                   </Typography>
                   <Typography component="span" variant="body2" sx={{ fontWeight: 600, mr: 1 }}>
-                    {seg.username || `user ${seg.user_id}`}
+                    {(() => {
+                      const uid = String(seg.user_id);
+                      const sp =
+                        speakers.find((s) => s.id === uid) ||
+                        speakers.find((s) => s.name && seg.username && s.name === seg.username) ||
+                        speakers.find((s) => {
+                          try {
+                            return Math.abs(Number(BigInt(s.id) - BigInt(uid))) < 2000;
+                          } catch {
+                            return false;
+                          }
+                        });
+                      return sp ? sp.name : seg.username || `user ${seg.user_id}`;
+                    })()}
                   </Typography>
                   {seg.words?.length ? (
                     seg.words.map((w: TranscriptWord, j: number) => {
@@ -727,7 +772,7 @@ function TracksModal({
 }: {
   open: boolean;
   onClose: () => void;
-  speakers: { id: string; name: string; avatar_url?: string | null }[];
+  speakers: { id: string; name: string; avatar_url?: string | null; is_bot?: boolean }[];
   selectedSpeakers: Set<string>;
   onSelectionChange: (s: Set<string>) => void;
 }) {
@@ -760,7 +805,7 @@ function TracksModal({
             input: {
               startAdornment: (
                 <InputAdornment position="start">
-                  <IconSearch fontSize={18} />
+                  <Search sx={{ fontSize: 18 }} />
                 </InputAdornment>
               ),
             },
@@ -801,6 +846,9 @@ function TracksModal({
                 <Typography variant="body2" sx={{ flex: 1, fontWeight: checked ? 600 : 400 }}>
                   {sp.name}
                 </Typography>
+                {sp.is_bot && (
+                  <Chip label="BOT" size="small" sx={{ height: 18, fontSize: "0.625rem", opacity: 0.7 }} />
+                )}
               </Box>
             );
           })}
@@ -828,7 +876,7 @@ function RetranscribeRangeModal({
   onClose: () => void;
   recordingId: number;
   durationS: number;
-  speakers: { id: string; name: string }[];
+  speakers: { id: string; name: string; avatar_url?: string | null; is_bot?: boolean }[];
   currentTime: number;
   retranscribe: ReturnType<typeof useRetranscribeRange>;
 }) {

@@ -9,12 +9,11 @@ import {
   Typography,
 } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
-import { Subtitles, SubtitlesOff } from "@mui/icons-material";
+import { Mic, Subtitles, SubtitlesOff } from "@mui/icons-material";
 import { useAppTheme } from "../../themes/AppThemeContext";
 import { useGlassIsland } from "../glass/glassRegistry";
 import { surfaceStyle } from "../../themes/buildTheme";
 import { MsIcon } from "../MsIcon";
-import { IconMic } from "../icons";
 import type { RecordingActive } from "../../api";
 
 /** HH:MM:SS.sss from a wall-clock epoch delta. */
@@ -396,7 +395,7 @@ export function RecorderDockSlot({
                     }}
                   />
                 ) : (
-                  <IconMic fontSize={26} />
+                  <Mic sx={{ fontSize: 28 }} />
                 )}
               </Box>
             </IconButton>
@@ -405,6 +404,7 @@ export function RecorderDockSlot({
           {/* Live timer display */}
           <Typography
             sx={{
+              ml: { xs: 1.5, md: 2 },
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
               fontSize: { xs: 20, md: 26 },
               fontWeight: 600,

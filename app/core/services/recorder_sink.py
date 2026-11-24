@@ -179,17 +179,15 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
     def write(self, user: Any, data: Any) -> None:
         vc = getattr(self, "voice_client", None)
         bot_id = getattr(getattr(vc, "user", None), "id", None)
-        if user is not None and bot_id is not None and user.id == bot_id:
-            return
+        main_bot_id = getattr(getattr(getattr(vc, "client", None), "user", None), "id", None)
 
-        if user is not None and getattr(user, "bot", False) and not self._record_bots:
-            return
-
-        uid: int
-        name: str
+        uid: int | None = None
+        is_bot = False
+        name: str = ""
         if user is not None:
-            uid = user.id
-            name = getattr(user, "display_name", None) or getattr(user, "name", str(user.id))
+            uid = getattr(user, "id", None)
+            is_bot = bool(getattr(user, "bot", False))
+            name = getattr(user, "display_name", None) or getattr(user, "name", str(uid) if uid else "")
         else:
             ssrc = getattr(getattr(data, "packet", None), "ssrc", None)
             if ssrc is not None and vc is not None:
@@ -197,12 +195,26 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                 if resolved_id:
                     uid = resolved_id
                     member = vc.guild.get_member(uid) if vc.guild else None
-                    name = member.display_name if member else f"user_{uid}"
+                    if member:
+                        is_bot = bool(getattr(member, "bot", False))
+                        name = member.display_name
+                    else:
+                        name = f"user_{uid}"
                 else:
                     uid = -int(ssrc)
                     name = f"Speaker #{ssrc}"
             else:
                 return
+
+        if uid is None:
+            return
+        # Drop the recording bot's own frames if discord.py loops them
+        if bot_id is not None and uid == bot_id:
+            return
+        if main_bot_id is not None and uid == main_bot_id:
+            return
+        if is_bot and not self._record_bots:
+            return
 
         now = time.monotonic() - self._t0
         self._last_packet_at[uid] = time.monotonic()

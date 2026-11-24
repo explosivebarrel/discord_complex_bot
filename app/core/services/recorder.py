@@ -271,7 +271,7 @@ class RecorderService:
         session_dir = Path(self.config.recordings_dir) / str(guild_id) / str(row["id"])
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        sink = SpeakerSink(session_dir, dump_dave=self.config.record_debug, record_bots=True)
+        sink = SpeakerSink(session_dir, dump_dave=self.config.record_debug, record_bots=self.config.record_bots)
         try:
             vc = await channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False)
         except discord.ClientException as exc:

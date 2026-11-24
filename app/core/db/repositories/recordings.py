@@ -204,7 +204,7 @@ class RecordingsRepoMixin(BaseRepoMixin):
             )
             return [
                 {
-                    "user_id": r.user_id,
+                    "user_id": str(r.user_id),
                     "username": r.username,
                     "offset_s": r.offset_s,
                     "duration_s": r.duration_s,
