@@ -57,19 +57,24 @@ class ComplexBot(commands.Bot):
 
     async def on_ready(self) -> None:
         # Voice rejoin after a restart: re-enter the saved channels and
-        # resume the queues. Guarded inside — on_ready fires on every
-        # gateway reconnect, the rejoin must happen once per process.
-        try:
-            await self.music.rejoin_voice()
-        except Exception:  # noqa: BLE001 - a failed rejoin never blocks readiness
-            logger.exception("Voice rejoin failed")
+        # resume the queues once both the gateway and Lavalink are ready.
+        if wavelink.Pool.nodes:
+            try:
+                await self.music.rejoin_voice()
+            except Exception:  # noqa: BLE001 - a failed rejoin never blocks readiness
+                logger.exception("Voice rejoin failed")
 
         logger.info(
             "Bot ready as %s (%s), guilds: %d", self.user, self.user and self.user.id, len(self.guilds)
         )
 
     async def close(self) -> None:
-        for guild_id in list(self.music.queues.keys()):
+        guild_ids = (
+            set(self.music.queues.keys())
+            | set(self.music.current_items.keys())
+            | {g.id for g in self.guilds if g.voice_client}
+        )
+        for guild_id in guild_ids:
             try:
                 await self.music.disconnect(guild_id)
             except Exception:  # noqa: BLE001 - cleanup errors at shutdown are not important
@@ -96,6 +101,11 @@ async def wavelink_connect(bot: ComplexBot) -> None:
         return
     logger.info("Connected to Lavalink node(s): %s", [n.identifier for n in nodes.values()])
     await apply_youtube_settings(bot)
+    if bot.is_ready():
+        try:
+            await bot.music.rejoin_voice()
+        except Exception:  # noqa: BLE001
+            logger.exception("Voice rejoin after Lavalink connect failed")
 
 
 async def apply_youtube_settings(bot: ComplexBot) -> None:

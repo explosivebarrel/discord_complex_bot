@@ -69,6 +69,22 @@ class Config:
     analytics_url: str = ""
     analytics_website_id: str = ""
 
+    def __repr__(self) -> str:
+        return (
+            f"Config(bot_name={self.bot_name!r}, base_url={self.base_url!r}, "
+            f"lavalink_host={self.lavalink_host!r}:{self.lavalink_port})"
+        )
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid integer for {name}: {raw!r}") from exc
+
 
 def _clean_token(value: str | None) -> str:
     if not value:
@@ -102,28 +118,29 @@ def load_config() -> Config:
         base_url=base_url_value.strip(),
         database_url=db_url.strip(),
         lavalink_host=os.getenv("LAVALINK_HOST", "localhost").strip(),
-        lavalink_port=int(os.getenv("LAVALINK_PORT", "2333").strip()),
+        lavalink_port=_int_env("LAVALINK_PORT", 2333),
         lavalink_password=os.getenv("LAVALINK_PASSWORD", "change-me-too").strip(),
         lavalink_secure=os.getenv("LAVALINK_SECURE", "false").strip().lower() == "true",
-        yandex_music_token=os.getenv("YANDEX_MUSIC_TOKEN", "").strip(),
-        vk_music_token=os.getenv("VK_MUSIC_TOKEN", "").strip(),
+        yandex_music_token=_clean_token(os.getenv("YANDEX_MUSIC_TOKEN")),
+        vk_music_token=_clean_token(os.getenv("VK_MUSIC_TOKEN")),
         vk_resolver_url=os.getenv("VK_RESOLVER_URL", "").strip(),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
         music_library_dir=Path(os.getenv("MUSIC_LIBRARY_DIR", str(data_dir_value / "music")).strip()),
         recordings_dir=Path(os.getenv("RECORDINGS_DIR", str(data_dir_value / "voice")).strip()),
-        max_upload_mb=int(os.getenv("MAX_UPLOAD_MB", "50").strip()),
+        max_upload_mb=_int_env("MAX_UPLOAD_MB", 50),
         internal_base_url=os.getenv("INTERNAL_BASE_URL", base_url_value).strip(),
         bot_name=os.getenv("BOT_NAME", "discord_complex_bot").strip(),
         transcribe_model=os.getenv("TRANSCRIBE_MODEL", "small").strip(),
         transcribe_live_model=os.getenv("TRANSCRIBE_LIVE_MODEL", "tiny").strip(),
         transcribe_language=os.getenv("TRANSCRIBE_LANGUAGE", "").strip(),
-        transcribe_threads=int(os.getenv("TRANSCRIBE_THREADS", "2").strip()),
+        transcribe_threads=_int_env("TRANSCRIBE_THREADS", 2),
         recorder_bot_token=_clean_token(os.getenv("RECORDER_BOT_TOKEN")),
         record_debug=os.getenv("RECORD_DEBUG", "").strip().lower() in ("1", "true", "yes"),
         record_bots=os.getenv("RECORD_BOTS", "").strip().lower() in ("1", "true", "yes"),
-        wav_retention_days=int(os.getenv("WAV_RETENTION_DAYS", "7").strip()),
-        recording_max_hours=int(os.getenv("RECORDING_MAX_HOURS", "6").strip()),
-        recording_min_disk_mb=int(os.getenv("RECORDING_MIN_DISK_MB", "2048").strip()),
+        record_denoise=os.getenv("RECORD_DENOISE", "").strip().lower() in ("1", "true", "yes"),
+        wav_retention_days=_int_env("WAV_RETENTION_DAYS", 7),
+        recording_max_hours=_int_env("RECORDING_MAX_HOURS", 6),
+        recording_min_disk_mb=_int_env("RECORDING_MIN_DISK_MB", 2048),
         analytics_url=os.getenv("ANALYTICS_URL", "").strip(),
         analytics_website_id=os.getenv("ANALYTICS_WEBSITE_ID", "").strip(),
     )
@@ -150,6 +167,8 @@ def validate_config(config: Config) -> None:
         )
     if not config.superadmin_ids:
         logger.warning("SUPERADMIN_IDS is empty. No user gets super-admin rights in the web panel.")
+    if config.lavalink_password in ("", "change-me-too"):
+        logger.warning("LAVALINK_PASSWORD is using the default value; set a strong password in .env.")
 
 
 def setup_logging(level: str) -> None:

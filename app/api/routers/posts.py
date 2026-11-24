@@ -97,6 +97,9 @@ async def create_post(
 ) -> dict[str, Any]:
     if not body.text.strip():
         raise HTTPException(status_code=400, detail="The post text is empty")
+    channel = bot.get_channel(body.channel_id)
+    if channel is None or getattr(getattr(channel, "guild", None), "id", None) != guild_id:
+        raise HTTPException(status_code=404, detail="Channel not found in this server")
     try:
         result = await publish_post(bot, body.channel_id, body.title, body.text.strip())
     except PostsError as exc:

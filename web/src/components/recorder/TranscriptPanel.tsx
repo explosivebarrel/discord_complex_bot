@@ -302,11 +302,13 @@ export function TranscriptPanel({
   peaks,
   recording,
   guildId,
+  onDeleted,
 }: {
   segments: TranscriptSegment[];
   peaks: number[];
   recording: VoiceRecordingInfo;
   guildId: string;
+  onDeleted?: () => void;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [speakers, setSpeakers] = useState<{ id: string; name: string; avatar_url?: string | null; is_bot?: boolean }[]>([]);
@@ -368,6 +370,17 @@ export function TranscriptPanel({
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [activeIdx]);
 
+  // Reset playback state only when switching to a different recording.
+  const prevRecIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (prevRecIdRef.current !== recording.id) {
+      prevRecIdRef.current = recording.id;
+      setScope([0, 1]);
+      setCurrentTime(0);
+      setPlaying(false);
+    }
+  }, [recording.id]);
+
   // Derive speaker list from transcript + recording metadata (keep IDs as strings, deduplicate near snowflakes)
   useEffect(() => {
     const map = new Map<string, { id: string; name: string; avatar_url?: string | null; is_bot?: boolean }>();
@@ -377,7 +390,7 @@ export function TranscriptPanel({
         id: uid,
         name: sp.username,
         avatar_url: sp.avatar_url ?? null,
-        is_bot: (sp as any).is_bot,
+        is_bot: sp.is_bot,
       });
     }
     segments.forEach((s) => {
@@ -411,9 +424,13 @@ export function TranscriptPanel({
     });
     const list = Array.from(map.values());
     setSpeakers(list);
-    setSelectedSpeakers(new Set(list.map((s) => s.id)));
-    setScope([0, 1]);
-    setCurrentTime(0);
+    setSelectedSpeakers((prev) => {
+      // Preserve custom speaker selection during background refetches of the same recording
+      if (prev.size > 0 && list.some((s) => prev.has(s.id))) {
+        return prev;
+      }
+      return new Set(list.map((s) => s.id));
+    });
   }, [segments, recording.id, recording.speakers]);
 
   // Dynamic audio waveform peaks for the currently selected track (mixed, solo speaker or multi-speaker mix)
@@ -525,7 +542,7 @@ export function TranscriptPanel({
               onClick={() => {
                 setMenuOpen(null);
                 if (window.confirm(`Delete recording #${recording.id} with its audio files?`)) {
-                  del.mutate(recording.id);
+                  del.mutate(recording.id, { onSuccess: () => onDeleted?.() });
                 }
               }}
               sx={{ color: "error.main" }}
@@ -543,7 +560,7 @@ export function TranscriptPanel({
                 const el = audioRef.current;
                 if (!el) return;
                 if (playing) el.pause();
-                else void el.play();
+                else el.play().catch(() => setPlaying(false));
               }}
               sx={{ borderRadius: "50%", bgcolor: "primary.main", color: "primary.contrastText", width: 44, height: 44 }}
               aria-label={playing ? "Pause" : "Play"}
@@ -576,6 +593,8 @@ export function TranscriptPanel({
           src={audioSrcFor(guildId, recording.id, track)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
+          onError={() => setPlaying(false)}
           onTimeUpdate={(e) => setCurrentTime((e.target as HTMLAudioElement).currentTime)}
           onLoadedMetadata={(e) => {
             const el = e.target as HTMLAudioElement;

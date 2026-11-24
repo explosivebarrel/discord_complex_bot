@@ -36,10 +36,11 @@ class WsHub:
         return bool(self._conns.get(guild_id))
 
     async def broadcast(self, payload: dict[str, Any], guild_id: int | None = None) -> None:
-        if guild_id is None:
-            targets = {ws for sockets in self._conns.values() for ws in sockets}
-        else:
-            targets = set(self._conns.get(guild_id) or ())
+        async with self._lock:
+            if guild_id is None:
+                targets = {ws for sockets in self._conns.values() for ws in sockets}
+            else:
+                targets = set(self._conns.get(guild_id) or ())
         if not targets:
             return
         dead: list[WebSocket] = []
@@ -48,9 +49,13 @@ class WsHub:
                 await ws.send_json(payload)
             except Exception:  # noqa: BLE001 - a dead socket must not break the fan-out
                 dead.append(ws)
-        for ws in dead:
-            for sockets in self._conns.values():
-                sockets.discard(ws)
+        if dead:
+            async with self._lock:
+                for ws in dead:
+                    for gid, sockets in list(self._conns.items()):
+                        sockets.discard(ws)
+                        if not sockets:
+                            self._conns.pop(gid, None)
 
 
 _default_hub: WsHub | None = None

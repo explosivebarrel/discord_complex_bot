@@ -345,12 +345,16 @@ class PlaylistRepoMixin(BaseRepoMixin):
         return f"{(title or '').strip().lower()}|{(author or '').strip().lower()}"[:320]
 
     async def upsert_track_artworks(self, pairs: list[tuple[str, str]]) -> None:
-        pairs = [(k, a) for k, a in pairs if k and a]
-        if not pairs:
+        deduped = {k: a for k, a in pairs if k and a}
+        if not deduped:
             return
         async with self.session_factory() as session:
-            for key, artwork in pairs:
-                row = await session.get(TrackArtwork, key)
+            existing_rows = (
+                await session.execute(select(TrackArtwork).where(TrackArtwork.key.in_(list(deduped.keys()))))
+            ).scalars().all()
+            existing = {r.key: r for r in existing_rows}
+            for key, artwork in deduped.items():
+                row = existing.get(key)
                 if row is None:
                     session.add(TrackArtwork(key=key, artwork=artwork))
                 elif row.artwork != artwork:

@@ -98,9 +98,37 @@ function ThemedApp({ children }: { children: React.ReactNode }) {
   );
 }
 
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || "Unexpected rendering error" };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: 32, textAlign: "center", fontFamily: "sans-serif" }}>
+          <h2>Something went wrong</h2>
+          <p style={{ opacity: 0.7 }}>{this.state.message}</p>
+          <button onClick={() => window.location.reload()} style={{ padding: "8px 16px", cursor: "pointer" }}>
+            Reload page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
       <ThemedApp>
         <BrowserRouter>
           <Routes>
@@ -128,5 +156,6 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         </BrowserRouter>
       </ThemedApp>
     </QueryClientProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

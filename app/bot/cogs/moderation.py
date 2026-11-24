@@ -220,6 +220,7 @@ class ModerationCog(commands.Cog):
     async def warn(self, interaction: discord.Interaction, member: discord.Member, reason: str) -> None:
         if not await self._owner_gate(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.add_warning(
             interaction.guild_id,
             member.id,
@@ -229,7 +230,7 @@ class ModerationCog(commands.Cog):
             reason=reason,
         )
         count = len(await self.bot.db.list_warnings(interaction.guild_id, user_id=member.id))
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"⚠️ Warned **{member.display_name}** ({reason}). They now have {count} warning(s).",
             ephemeral=True,
         )
@@ -253,14 +254,15 @@ class ModerationCog(commands.Cog):
     async def warnings(self, interaction: discord.Interaction, member: discord.Member) -> None:
         if not await self._owner_gate(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         rows = await self.bot.db.list_warnings(interaction.guild_id, user_id=member.id, limit=25)
         if not rows:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"**{member.display_name}** has no warnings.", ephemeral=True
             )
             return
         lines = [f"• {row['created_at'][:10]} — {row['reason']} (by {row['issuer_name']})" for row in rows]
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"⚠️ **{member.display_name}** — {len(rows)} warning(s):\n" + "\n".join(lines[:25]),
             ephemeral=True,
         )
@@ -269,11 +271,19 @@ class ModerationCog(commands.Cog):
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     async def clear(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, 100]) -> None:
-        assert isinstance(interaction.channel, discord.TextChannel)
         if not await self._owner_gate(interaction):
             return
+        if not hasattr(interaction.channel, "purge"):
+            await interaction.response.send_message(
+                "❌ Cannot purge messages in this channel.", ephemeral=True
+            )
+            return
         await interaction.response.defer(ephemeral=True)
-        deleted = await interaction.channel.purge(limit=amount, bulk=True)
+        try:
+            deleted = await interaction.channel.purge(limit=amount, bulk=True)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            await interaction.followup.send(f"❌ Failed to delete messages: {exc}", ephemeral=True)
+            return
         await interaction.followup.send(f"🧹 Deleted {len(deleted)} messages.", ephemeral=True)
         await self.bot.db.audit(
             "moderation.clear",

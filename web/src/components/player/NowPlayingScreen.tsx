@@ -170,7 +170,7 @@ export function NowPlayingScreen({
         sx={{
           position: "absolute",
           inset: "-60px",
-          backgroundImage: current.artwork ? `url(${current.artwork})` : undefined,
+          backgroundImage: current.artwork ? `url("${encodeURI(current.artwork)}")` : undefined,
           backgroundSize: "cover",
           backgroundPosition: "center",
           filter: "blur(90px) brightness(0.45) saturate(1.3)",

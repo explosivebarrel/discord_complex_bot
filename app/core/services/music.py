@@ -194,6 +194,14 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
     async def disconnect(self, guild_id: int) -> None:
         self.queues.pop(guild_id, None)
         self.current_items.pop(guild_id, None)
+        sleep_task = self.sleep_tasks.pop(guild_id, None)
+        if sleep_task is not None:
+            sleep_task.cancel()
+        self.sleep_deadlines.pop(guild_id, None)
+        self.sleep_volume.pop(guild_id, None)
+        self.effects.pop(guild_id, None)
+        self.play_started_at.pop(guild_id, None)
+        self.skip_votes.pop(guild_id, None)
         player = self.get_player(guild_id)
         if player is not None:
             await player.disconnect()
@@ -359,6 +367,7 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
             except asyncio.TimeoutError:
                 process.kill()
+                await process.wait()
                 last_error = "timed out"
                 continue
             if process.returncode == 0:
@@ -1105,12 +1114,18 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
     async def _play_item(self, guild_id: int, item: QueueItem) -> None:
         player = self.get_player(guild_id)
         if player is None:
+            if self.current_items.get(guild_id) is item:
+                self.current_items.pop(guild_id, None)
             raise MusicServiceError("Bot is not connected to a voice channel.")
         try:
             track = await self._resolve_item(item)
         except MusicServiceError:
+            if self.current_items.get(guild_id) is item:
+                self.current_items.pop(guild_id, None)
             raise
         except Exception as exc:
+            if self.current_items.get(guild_id) is item:
+                self.current_items.pop(guild_id, None)
             # Callers (enqueue, jump_to, ...) only map MusicServiceError to
             # a 400; an unexpected resolve error must not surface as a 500
             # and must never leave the item half-resolved.
@@ -1133,11 +1148,17 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
             # lavaplayer decodes raw HE-AAC at half sample rate — flag the
             # report candidates instead of letting them hide in the log.
             logger.warning("HE-AAC stream for %r — x2-speed risk", item.display_title[:48])
-        await player.play(track)
+        try:
+            await player.play(track)
+        except Exception:
+            if self.current_items.get(guild_id) is item:
+                self.current_items.pop(guild_id, None)
+            raise
         self.play_started_at[guild_id] = time.monotonic()
         # The now-playing embed goes out after the track actually started:
         # it never blocks or breaks playback.
-        asyncio.create_task(self._announce_now_playing(guild_id, item))
+        np_task = asyncio.create_task(self._announce_now_playing(guild_id, item))
+        np_task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         # Recent is written when the track STARTS: a song that is playing
         # right now has been played recently. The autoplay radio stays out.
         if not item.is_autoplay:

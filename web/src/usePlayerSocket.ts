@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { NotificationInfo, PlayerState, RecordingActive } from "./api";
 import { addNotification, loadRecentNotifications } from "./useNotifications";
@@ -15,11 +15,13 @@ interface SocketEntry {
   listeners: Set<() => void>;
   retryTimer: number | null;
   retries: number;
+  refCount: number;
   recorderListeners: Set<(e: RecorderEvent) => void>;
 }
 
 const sockets = new Map<string, SocketEntry>();
 const clients = new Map<string, QueryClient>();
+let fallbackNotifId = -1;
 
 function entryFor(gid: string): SocketEntry {
   let entry = sockets.get(gid);
@@ -30,6 +32,7 @@ function entryFor(gid: string): SocketEntry {
       listeners: new Set(),
       retryTimer: null,
       retries: 0,
+      refCount: 0,
       recorderListeners: new Set(),
     };
     sockets.set(gid, entry);
@@ -43,7 +46,7 @@ function notify(entry: SocketEntry) {
 
 function connect(gid: string) {
   const entry = entryFor(gid);
-  if (entry.ws || entry.retryTimer !== null) return;
+  if (entry.refCount <= 0 || entry.ws || entry.retryTimer !== null) return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/api/guilds/${gid}/player/ws`);
   entry.ws = ws;
@@ -66,7 +69,7 @@ function connect(gid: string) {
         const n = msg.notification;
         addNotification({
           ...n,
-          id: n.id ?? -Date.now(),
+          id: n.id ?? fallbackNotifId--,
           created_at: n.created_at ?? new Date().toISOString(),
         });
       } else if (
@@ -84,10 +87,14 @@ function connect(gid: string) {
       // Malformed frame: ignore, the connection stays up.
     }
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     entry.ws = null;
     entry.open = false;
     notify(entry);
+    // Do not reconnect when unmounted or rejected by auth/guild checks.
+    if (entry.refCount <= 0 || [1008, 4401, 4403, 4404].includes(ev.code)) {
+      return;
+    }
     // Reconnect with capped backoff; the polling fallback covers gaps.
     const delay = Math.min(1000 * 2 ** entry.retries, 15000);
     entry.retries += 1;
@@ -99,16 +106,40 @@ function connect(gid: string) {
   ws.onerror = () => ws.close();
 }
 
+function retain(gid: string) {
+  const entry = entryFor(gid);
+  entry.refCount += 1;
+  connect(gid);
+}
+
+function release(gid: string) {
+  const entry = sockets.get(gid);
+  if (!entry) return;
+  entry.refCount = Math.max(0, entry.refCount - 1);
+  if (entry.refCount === 0) {
+    if (entry.retryTimer !== null) {
+      window.clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+    if (entry.ws) {
+      const ws = entry.ws;
+      entry.ws = null;
+      ws.close();
+    }
+    entry.open = false;
+  }
+}
+
 /** Live connection to the guild's player channel: pushes state snapshots
-    into the react-query cache and notification events into the bell store.
-    The socket survives unmounts; polling slows down while it is open. */
+    into the react-query cache and notification events into the bell store. */
 export function usePlayerSocket(gid: string) {
   const queryClient = useQueryClient();
   useEffect(() => {
     if (!gid) return;
     clients.set(gid, queryClient);
-    connect(gid);
+    retain(gid);
     loadRecentNotifications();
+    return () => release(gid);
   }, [gid, queryClient]);
 }
 
@@ -116,16 +147,21 @@ export function usePlayerSocket(gid: string) {
     draft transcript segments) carried over the same guild websocket. */
 export function useRecorderEvents(gid: string, handler: (e: RecorderEvent) => void) {
   const queryClient = useQueryClient();
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+
   useEffect(() => {
     if (!gid) return;
     clients.set(gid, queryClient);
     const entry = entryFor(gid);
-    entry.recorderListeners.add(handler);
-    connect(gid);
+    const wrapped = (e: RecorderEvent) => handlerRef.current(e);
+    entry.recorderListeners.add(wrapped);
+    retain(gid);
     return () => {
-      entry.recorderListeners.delete(handler);
+      entry.recorderListeners.delete(wrapped);
+      release(gid);
     };
-  }, [gid, handler, queryClient]);
+  }, [gid, queryClient]);
 }
 
 /** Fire-and-forget send over the guild socket (draft opt-in lives here). */

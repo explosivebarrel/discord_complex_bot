@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, update
 
 from app.core.db.models import VoiceRecording, VoiceRecordingSegment, utcnow
 from app.core.db.repositories.base import BaseRepoMixin
@@ -88,10 +88,11 @@ class RecordingsRepoMixin(BaseRepoMixin):
     async def add_recording_segments(self, recording_id: int, segments: list[dict[str, Any]]) -> None:
         async with self.session_factory() as session:
             for seg in segments:
-                words = seg.pop("words", "[]")
+                seg_dict = dict(seg)
+                words = seg_dict.pop("words", "[]")
                 if isinstance(words, list):
                     words = json.dumps(words, ensure_ascii=False)
-                session.add(VoiceRecordingSegment(recording_id=recording_id, words=words, **seg))
+                session.add(VoiceRecordingSegment(recording_id=recording_id, words=words, **seg_dict))
             await session.commit()
 
     async def replace_recording_segments_in_range(
@@ -239,59 +240,54 @@ class RecordingsRepoMixin(BaseRepoMixin):
 
     async def fail_stale_recordings(self) -> int:
         async with self.session_factory() as session:
-            try:
-                res = await session.execute(text("PRAGMA table_info(voice_recordings)"))
-                cols = {row[1] for row in res.fetchall()}
-                if cols and "prompt" not in cols:
+            stale_ids = list(
+                (
                     await session.execute(
-                        text("ALTER TABLE voice_recordings ADD COLUMN prompt TEXT DEFAULT ''")
-                    )
-                if cols and "language" not in cols:
-                    await session.execute(
-                        text("ALTER TABLE voice_recordings ADD COLUMN language VARCHAR(16) DEFAULT ''")
-                    )
-                await session.commit()
-            except Exception:
-                pass
-
-            stale_rows = (
-                await session.execute(
-                    select(VoiceRecording.id).where(
-                        VoiceRecording.status.in_(("recording", "queued", "transcribing"))
-                    )
-                )
-            ).scalars().all()
-
-            for rid in stale_rows:
-                seg_count = (
-                    await session.execute(
-                        select(func.count(VoiceRecordingSegment.id)).where(
-                            VoiceRecordingSegment.recording_id == rid
+                        select(VoiceRecording.id).where(
+                            VoiceRecording.status.in_(("recording", "queued", "transcribing"))
                         )
                     )
-                ).scalar() or 0
-                if seg_count > 0:
+                )
+                .scalars()
+                .all()
+            )
+            if not stale_ids:
+                return 0
+            with_segments = set(
+                (
                     await session.execute(
-                        update(VoiceRecording)
-                        .where(VoiceRecording.id == rid)
-                        .values(status="done", error="")
+                        select(VoiceRecordingSegment.recording_id)
+                        .where(VoiceRecordingSegment.recording_id.in_(stale_ids))
+                        .group_by(VoiceRecordingSegment.recording_id)
                     )
-                else:
-                    await session.execute(
-                        update(VoiceRecording)
-                        .where(VoiceRecording.id == rid)
-                        .values(status="failed", error="Interrupted by a bot restart.", ended_at=utcnow())
-                    )
+                )
+                .scalars()
+                .all()
+            )
+            done_ids = [rid for rid in stale_ids if rid in with_segments]
+            failed_ids = [rid for rid in stale_ids if rid not in with_segments]
+            if done_ids:
+                await session.execute(
+                    update(VoiceRecording)
+                    .where(VoiceRecording.id.in_(done_ids))
+                    .values(status="done", error="")
+                )
+            if failed_ids:
+                await session.execute(
+                    update(VoiceRecording)
+                    .where(VoiceRecording.id.in_(failed_ids))
+                    .values(status="failed", error="Interrupted by a bot restart.", ended_at=utcnow())
+                )
             await session.commit()
-            return len(stale_rows)
+            return len(stale_ids)
 
     @staticmethod
     def _recording_dict(row: VoiceRecording) -> dict[str, Any]:
         return {
             "id": row.id,
-            "guild_id": row.guild_id,
-            "channel_id": row.channel_id,
-            "started_by": row.started_by,
+            "guild_id": str(row.guild_id),
+            "channel_id": str(row.channel_id),
+            "started_by": str(row.started_by),
             "started_at": row.started_at.isoformat(),
             "ended_at": row.ended_at.isoformat() if row.ended_at else None,
             "status": row.status,

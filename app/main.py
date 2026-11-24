@@ -130,9 +130,13 @@ def create_app() -> FastAPI:
             status_code=503, content={"detail": "Lavalink is offline right now. Try again in a moment."}
         )
 
+    allowed_origins = [config.base_url]
+    if "localhost" in config.base_url or "127.0.0.1" in config.base_url:
+        allowed_origins.append("http://localhost:5173")
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[config.base_url, "http://localhost:5173"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

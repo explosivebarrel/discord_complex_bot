@@ -1,20 +1,7 @@
-import { useEffect, useState } from "react";
-import { api, Me } from "./api";
+import { useMe } from "./queries";
 
 export function useAuth() {
-  const [me, setMe] = useState<Me | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api
-      .me()
-      .then(setMe)
-      .catch((e: Error) => {
-        if (e.message !== "unauthorized") setError(e.message);
-      })
-      .finally(() => setLoading(false));
-  }, []);
-
-  return { me, loading, error };
+  const { data: me = null, isLoading: loading, error } = useMe();
+  const errMsg = error instanceof Error && error.message !== "unauthorized" ? error.message : null;
+  return { me, loading, error: errMsg };
 }

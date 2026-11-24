@@ -82,7 +82,7 @@ async def get_settings(
         "default_voice_channel_id": (
             str(settings.default_voice_channel_id) if settings.default_voice_channel_id is not None else None
         ),
-        "admin_role_ids": json.loads(settings.admin_role_ids),
+        "admin_role_ids": [str(r) for r in json.loads(settings.admin_role_ids)],
         "admins": [str(a) for a in admins],
         "autoplay_enabled": settings.autoplay_enabled,
         "autoplay_query": settings.autoplay_query,
@@ -130,6 +130,14 @@ async def update_settings(
     if owner_field and not is_guild_owner(bot, guild_id, user):
         raise HTTPException(status_code=403, detail="Only the server owner can change section access")
     guild = bot.get_guild(guild_id)
+    if guild is not None and hasattr(guild, "get_channel"):
+        for field_name, cid in (
+            ("default_voice_channel_id", body.default_voice_channel_id),
+            ("mod_log_channel_id", body.mod_log_channel_id),
+            ("np_channel_id", body.np_channel_id if (body.np_channel_id or 0) > 0 else None),
+        ):
+            if cid is not None and guild.get_channel(cid) is None:
+                raise HTTPException(status_code=400, detail=f"{field_name} does not belong to this server")
     await db.update_guild_settings(
         guild_id,
         name=guild.name if guild else None,

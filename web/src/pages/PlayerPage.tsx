@@ -294,27 +294,37 @@ export function PlayerPage() {
   };
 
   // Player hotkeys: Space pause/resume, arrows seek +-10s, M mute.
+  const hotkeyRef = useRef<{
+    state: typeof state;
+    volume: typeof volume;
+    perms: typeof perms;
+    gid: string;
+    act: (fn: () => Promise<unknown>, okMessage?: string) => void;
+  }>({ state, volume, perms, gid, act: () => {} });
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
-      const st = state;
+      const { state: st, volume: vol, perms: prm, gid: curGid, act: doAct } = hotkeyRef.current;
       if (!st) return;
       if (e.code === "Space") {
         e.preventDefault();
-        act(() => api.simpleAction(gid, st.current?.paused ? "resume" : "pause"));
-      } else if ((e.code === "ArrowRight" || e.code === "ArrowLeft") && perms?.seek !== false) {
+        doAct(() => api.simpleAction(curGid, st.current?.paused ? "resume" : "pause"));
+      } else if ((e.code === "ArrowRight" || e.code === "ArrowLeft") && prm?.seek !== false) {
         const base = st.current?.position ?? 0;
         e.preventDefault();
-        act(() => api.seek(gid, Math.max(0, base + (e.code === "ArrowRight" ? 10000 : -10000))));
-      } else if ((e.key === "m" || e.key === "M") && perms?.volume !== false) {
+        doAct(() => api.seek(curGid, Math.max(0, base + (e.code === "ArrowRight" ? 10000 : -10000))));
+      } else if ((e.key === "m" || e.key === "M") && prm?.volume !== false) {
         e.preventDefault();
-        act(() => api.volume(gid, volume === 0 ? 100 : 0));
+        const nextVol = vol === 0 ? 100 : 0;
+        setVolume(nextVol);
+        doAct(() => api.volume(curGid, nextVol));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   // Skip that explains itself when vote-skip holds it back: the panel
   // mirrors what /skip and the Discord buttons report.
@@ -334,6 +344,7 @@ export function PlayerPage() {
       })
       .catch(guard);
   };
+  hotkeyRef.current = { state, volume, perms, gid, act };
 
   const doSearch = (q: string = query, src: string = source, asPerformer: boolean = performer) => {
     if (!q.trim()) return;

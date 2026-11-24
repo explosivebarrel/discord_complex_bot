@@ -123,8 +123,13 @@ export function RecorderDockSlot({
   }, [recording]);
 
   useEffect(() => {
-    if (onResize && slotRef.current) onResize(slotRef.current.offsetHeight);
-  });
+    const el = slotRef.current;
+    if (!onResize || !el) return;
+    onResize(el.offsetHeight);
+    const ro = new ResizeObserver(() => onResize(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [onResize]);
 
   useGlassIsland(dockRef, { radius: 20, kind: "lens" }, glassWebgl && mounted);
   useGlassIsland(
@@ -140,7 +145,7 @@ export function RecorderDockSlot({
   const sizeLabel = active ? bytesLabel(active.size_bytes ?? 0) : "0 B";
   const startChannel = active
     ? active.channel_id
-    : (myChannel?.channel_id ?? picked ?? channels[0]?.id ?? "");
+    : (myChannel?.channel_id || picked || channels[0]?.id || "");
 
   const handleToggle = () => {
     if (recording) {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Badge,
   Box,
@@ -163,7 +163,12 @@ function RecordingsTab({
             </IconButton>
           </Tooltip>
         )}
-        <RecorderRightPanel guildId={guildId} selectedId={selected} recordings={recordings} />
+        <RecorderRightPanel
+          guildId={guildId}
+          selectedId={selected}
+          recordings={recordings}
+          onDeleted={() => setSelected(null)}
+        />
       </Box>
       )}
       {showList && (
@@ -407,15 +412,17 @@ function RecorderRightPanel({
   guildId,
   selectedId,
   recordings,
+  onDeleted,
 }: {
   guildId: string;
   selectedId: number | null;
   recordings: VoiceRecordingInfo[];
+  onDeleted?: () => void;
 }) {
   const recordingFromList = recordings.find((r) => r.id === selectedId) ?? null;
-  const { data: details } = useRecordingDetails(guildId, selectedId);
+  const { data: details, isError: detailsError } = useRecordingDetails(guildId, selectedId);
   const recording = details ?? recordingFromList;
-  const { data: segments, isPending } = useRecordingTranscript(guildId, selectedId);
+  const { data: segments, isPending, isError: transcriptError } = useRecordingTranscript(guildId, selectedId);
   const { data: peaksData } = useRecordingPeaks(guildId, selectedId, "mixed");
 
   if (selectedId === null) {
@@ -423,6 +430,15 @@ function RecorderRightPanel({
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", p: 3 }}>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Select a recording on the right to open its transcript and audio.
+        </Typography>
+      </Box>
+    );
+  }
+  if ((detailsError || transcriptError) && !recording) {
+    return (
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", p: 3 }}>
+        <Typography variant="body2" color="error">
+          Failed to load recording details.
         </Typography>
       </Box>
     );
@@ -436,6 +452,7 @@ function RecorderRightPanel({
       peaks={peaksData?.peaks ?? []}
       recording={recording}
       guildId={guildId}
+      onDeleted={onDeleted}
     />
   );
 }
@@ -448,6 +465,7 @@ export function RecorderPage() {
   const { guildId } = useParams<{ guildId: string }>();
   const gid = guildId ?? "";
   const navigate = useNavigate();
+  const routeLocation = useLocation();
   const qc = useQueryClient();
   const { me, loading } = useAuth();
   const [filters, setFilters] = useState<RecordingFilters>({});
@@ -470,7 +488,11 @@ export function RecorderPage() {
           return next;
         });
       } else if (e.type === "recording_draft") {
-        setDrafts((prev) => [...prev, ...e.segments]);
+        setDrafts((prev) => {
+          const seen = new Set(prev.map((d) => d.seq));
+          const fresh = e.segments.filter((d) => !seen.has(d.seq));
+          return fresh.length ? [...prev, ...fresh] : prev;
+        });
         if (e.segments.length) draftSeqRef.current = e.segments[e.segments.length - 1].seq;
       } else if (e.type === "recording_state") {
         qc.setQueryData(["recording-active", gid], e.state);
@@ -497,7 +519,11 @@ export function RecorderPage() {
           m.api.recordingDraft(gid, activeId, draftSeqRef.current),
         );
         if (!cancelled && data.segments.length) {
-          setDrafts((prev) => [...prev, ...data.segments]);
+          setDrafts((prev) => {
+            const seen = new Set(prev.map((d) => d.seq));
+            const fresh = data.segments.filter((d) => !seen.has(d.seq));
+            return fresh.length ? [...prev, ...fresh] : prev;
+          });
           draftSeqRef.current = data.last_seq;
         }
       } catch {
@@ -546,7 +572,7 @@ export function RecorderPage() {
     [rawVoiceChannels],
   );
   // Tab from the URL, like the player page (browser back works).
-  const tab: RecorderTab = location.pathname.endsWith("/list") ? "recordings" : "record";
+  const tab: RecorderTab = routeLocation.pathname.endsWith("/list") ? "recordings" : "record";
   const onTab = useCallback(
     (t: RecorderTab) => {
       navigate(t === "recordings" ? `/guild/${gid}/recordings/list` : `/guild/${gid}/recordings`);

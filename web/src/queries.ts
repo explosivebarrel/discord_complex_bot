@@ -209,7 +209,12 @@ export function useDeleteRecording(guildId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => api.deleteRecording(guildId, id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["recordings", guildId] }),
+    onSuccess: (_data, id) => {
+      qc.removeQueries({ queryKey: ["recording-details", guildId, id] });
+      qc.removeQueries({ queryKey: ["recording-transcript", guildId, id] });
+      qc.removeQueries({ queryKey: ["recording-peaks", guildId, id] });
+      qc.invalidateQueries({ queryKey: ["recordings", guildId] });
+    },
   });
 }
 
@@ -223,7 +228,7 @@ export function useRetranscribeRange(guildId: string) {
       id: number;
       start_s: number;
       end_s: number;
-      user_id?: string | number | null;
+      user_id?: string | null;
       language?: string | null;
       prompt?: string | null;
     }) => api.retranscribeRecordingRange(guildId, id, body),
@@ -247,6 +252,7 @@ export function useRetranscribeRecording(guildId: string) {
     }) => api.retranscribeRecording(guildId, id, body),
     onSuccess: (_, variables) => {
       qc.invalidateQueries({ queryKey: ["recordings", guildId] });
+      qc.invalidateQueries({ queryKey: ["recording-details", guildId, variables.id] });
       qc.invalidateQueries({ queryKey: ["recording-transcript", guildId, variables.id] });
       qc.invalidateQueries({ queryKey: ["recording-peaks", guildId, variables.id] });
     },

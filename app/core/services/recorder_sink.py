@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import wave
 from pathlib import Path
@@ -161,6 +162,27 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         # Master concatenated wave files per user (mono 48kHz s16le)
         self._files: dict[int, wave.Wave_write] = {}
         self._dumps: dict[tuple[int, str], Any] = {}
+        self._lock = threading.Lock()
+
+    def snapshot_users(self) -> dict[int, str]:
+        with self._lock:
+            return dict(self._users)
+
+    def snapshot_speaking(self) -> tuple[dict[int, float], dict[int, str]]:
+        with self._lock:
+            return dict(self._last_packet_at), dict(self._users)
+
+    def snapshot_chunks(self) -> tuple[list[dict[str, Any]], dict[int, str]]:
+        with self._lock:
+            return list(self._chunks_meta), dict(self._users)
+
+    def snapshot_first_offsets(self) -> dict[int, float]:
+        with self._lock:
+            return dict(self._first_offset)
+
+    def snapshot_last_time(self) -> dict[int, float]:
+        with self._lock:
+            return dict(self._last_time)
 
     def _dump_write(self, ssrc: int, kind: str, payload: bytes) -> None:
         """Append one length-prefixed frame to a debug dump file."""
@@ -216,80 +238,43 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         if is_bot and not self._record_bots:
             return
 
-        now = time.monotonic() - self._t0
-        self._last_packet_at[uid] = time.monotonic()
-        if uid not in self._files:
-            self._users[uid] = name
-            self._first_offset[uid] = now
-            wf = wave.open(str(self._dir / f"{uid}.wav"), "wb")
-            wf.setnchannels(1)  # Mono 48kHz s16le saves 50% storage
-            wf.setsampwidth(2)
-            wf.setframerate(PCM_RATE)
-            self._files[uid] = wf
-            self._frame_count[uid] = 0
-            self._chunk_idx[uid] = 0
-            self._in_chunk[uid] = False
-            self._last_time[uid] = now
-
         pcm_raw = data.pcm if data is not None else None
-        if not pcm_raw:
-            return
-
-        # Downmix stereo to mono: Discord sends 48kHz stereo s16le (duplicate L/R channels)
-        if len(pcm_raw) % 4 == 0:
-            pcm_mono = np.frombuffer(pcm_raw, dtype=np.int16)[::2].tobytes()
+        if pcm_raw:
+            # Downmix stereo to mono: Discord sends 48kHz stereo s16le (duplicate L/R channels)
+            if len(pcm_raw) % 4 == 0:
+                pcm_mono = np.frombuffer(pcm_raw, dtype=np.int16)[::2].tobytes()
+            else:
+                pcm_mono = pcm_raw
+            frames_count = len(pcm_mono) // 2
         else:
-            pcm_mono = pcm_raw
+            pcm_mono = b""
+            frames_count = 0
 
-        frames_count = len(pcm_mono) // 2
-        if frames_count <= 0:
-            return
+        with self._lock:
+            if getattr(self, "_cleaned", False):
+                return
+            now = time.monotonic() - self._t0
+            self._last_packet_at[uid] = time.monotonic()
+            if uid not in self._files:
+                self._users[uid] = name
+                self._first_offset[uid] = now
+                wf = wave.open(str(self._dir / f"{uid}.wav"), "wb")
+                wf.setnchannels(1)  # Mono 48kHz s16le saves 50% storage
+                wf.setsampwidth(2)
+                wf.setframerate(PCM_RATE)
+                self._files[uid] = wf
+                self._frame_count[uid] = 0
+                self._chunk_idx[uid] = 0
+                self._in_chunk[uid] = False
+                self._last_time[uid] = now
 
-        last_t = self._last_time.get(uid, now)
-        in_chunk = self._in_chunk.get(uid, False)
-        if in_chunk and (now - last_t) > self._gap_threshold:
-            start_t = self._chunk_start_time.get(uid, last_t)
-            start_f = self._chunk_start_frame.get(uid, 0)
-            cur_f = self._frame_count.get(uid, 0)
-            dur_f = max(1, cur_f - start_f)
-            idx = self._chunk_idx.get(uid, 0)
-            self._chunks_meta.append(
-                {
-                    "user_id": uid,
-                    "username": name,
-                    "chunk_index": idx,
-                    "offset_start": round(start_t, 3),
-                    "offset_end": round(last_t + 0.02, 3),
-                    "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
-                    "frame_offset": start_f,
-                    "frame_count": dur_f,
-                    "filename": f"chunks/{uid}_{idx}.wav",
-                }
-            )
-            self._chunk_idx[uid] = idx + 1
-            in_chunk = False
+            if frames_count <= 0:
+                return
 
-        if not in_chunk:
-            self._in_chunk[uid] = True
-            self._chunk_start_time[uid] = now
-            self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
-
-        try:
-            self._files[uid].writeframes(pcm_mono)
-            self._frame_count[uid] = self._frame_count.get(uid, 0) + frames_count
-            self._frames += frames_count
-            self._last_time[uid] = now
-        except Exception:
-            logger.exception("Failed to write voice frames for user %s", uid)
-
-    def cleanup(self) -> None:
-        if getattr(self, "_cleaned", False):
-            return
-        self._cleaned = True
-        for uid in list(self._files.keys()):
-            if self._in_chunk.get(uid, False):
-                start_t = self._chunk_start_time.get(uid, 0.0)
-                last_t = self._last_time.get(uid, start_t)
+            last_t = self._last_time.get(uid, now)
+            in_chunk = self._in_chunk.get(uid, False)
+            if in_chunk and (now - last_t) > self._gap_threshold:
+                start_t = self._chunk_start_time.get(uid, last_t)
                 start_f = self._chunk_start_frame.get(uid, 0)
                 cur_f = self._frame_count.get(uid, 0)
                 dur_f = max(1, cur_f - start_f)
@@ -297,7 +282,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                 self._chunks_meta.append(
                     {
                         "user_id": uid,
-                        "username": self._users.get(uid, f"user {uid}"),
+                        "username": name,
                         "chunk_index": idx,
                         "offset_start": round(start_t, 3),
                         "offset_end": round(last_t + 0.02, 3),
@@ -307,27 +292,69 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                         "filename": f"chunks/{uid}_{idx}.wav",
                     }
                 )
-                self._in_chunk[uid] = False
+                self._chunk_idx[uid] = idx + 1
+                in_chunk = False
 
-        if self._chunks_meta:
-            try:
-                self._chunks_meta.sort(key=lambda c: (c["offset_start"], c["user_id"]))
-                (self._dir / "chunks.json").write_text(
-                    json.dumps(self._chunks_meta, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            except Exception:
-                logger.exception("Failed to write chunks.json")
+            if not in_chunk:
+                self._in_chunk[uid] = True
+                self._chunk_start_time[uid] = now
+                self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
 
-        for wf in self._files.values():
             try:
-                wf.close()
+                self._files[uid].writeframes(pcm_mono)
+                self._frame_count[uid] = self._frame_count.get(uid, 0) + frames_count
+                self._frames += frames_count
+                self._last_time[uid] = now
             except Exception:
-                pass
-        self._files.clear()
-        for f in self._dumps.values():
-            try:
-                f.close()
-            except Exception:
-                pass
-        self._dumps.clear()
+                logger.exception("Failed to write voice frames for user %s", uid)
+
+    def cleanup(self) -> None:
+        with self._lock:
+            if getattr(self, "_cleaned", False):
+                return
+            self._cleaned = True
+            for uid in list(self._files.keys()):
+                if self._in_chunk.get(uid, False):
+                    start_t = self._chunk_start_time.get(uid, 0.0)
+                    last_t = self._last_time.get(uid, start_t)
+                    start_f = self._chunk_start_frame.get(uid, 0)
+                    cur_f = self._frame_count.get(uid, 0)
+                    dur_f = max(1, cur_f - start_f)
+                    idx = self._chunk_idx.get(uid, 0)
+                    self._chunks_meta.append(
+                        {
+                            "user_id": uid,
+                            "username": self._users.get(uid, f"user {uid}"),
+                            "chunk_index": idx,
+                            "offset_start": round(start_t, 3),
+                            "offset_end": round(last_t + 0.02, 3),
+                            "duration_s": round(max(0.02, (last_t + 0.02) - start_t), 3),
+                            "frame_offset": start_f,
+                            "frame_count": dur_f,
+                            "filename": f"chunks/{uid}_{idx}.wav",
+                        }
+                    )
+                    self._in_chunk[uid] = False
+
+            if self._chunks_meta:
+                try:
+                    self._chunks_meta.sort(key=lambda c: (c["offset_start"], c["user_id"]))
+                    (self._dir / "chunks.json").write_text(
+                        json.dumps(self._chunks_meta, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    logger.exception("Failed to write chunks.json")
+
+            for wf in self._files.values():
+                try:
+                    wf.close()
+                except Exception:
+                    pass
+            self._files.clear()
+            for f in self._dumps.values():
+                try:
+                    f.close()
+                except Exception:
+                    pass
+            self._dumps.clear()

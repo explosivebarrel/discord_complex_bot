@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import random
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
+import wavelink
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, model_validator
@@ -65,8 +68,25 @@ async def clear_notifications(
     db: Database = Depends(get_db),
 ) -> dict[str, str]:
     """Wipe the shared notification log (the bell's "Clear all")."""
+    if not user.is_superadmin:
+        raise HTTPException(status_code=403, detail="Super-admin only")
     await db.clear_notifications()
     return {"status": "cleared"}
+
+
+def _validate_external_url(url: str) -> None:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only http/https URLs are allowed")
+    host = parsed.hostname.lower().rstrip(".")
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+        raise ValueError("Local or internal URLs are not allowed")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        raise ValueError("Private or loopback IP addresses are not allowed")
 
 
 class JoinBody(BaseModel):
@@ -93,6 +113,10 @@ class EnqueueBody(BaseModel):
     def check_query_or_encoded(self) -> EnqueueBody:
         if not self.query and not self.encoded and not self.stream_url:
             raise ValueError("Provide a query, a stream URL or an encoded track")
+        if self.stream_url:
+            _validate_external_url(self.stream_url)
+        if self.query and self.query.strip().lower().startswith(("http://", "https://")):
+            _validate_external_url(self.query)
         return self
 
 
@@ -245,7 +269,7 @@ async def join(
         player = await music.connect(guild_id, body.channel_id, user.discord_id)
     except MusicServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"connected": True, "channel_id": player.channel.id if player.channel else None}
+    return {"connected": True, "channel_id": str(player.channel.id) if player.channel else None}
 
 
 @router.post("/leave")
@@ -284,6 +308,15 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     db: Database = app.state.db
     music = app.state.music
     bot = app.state.bot
+    origin = websocket.headers.get("origin")
+    if origin:
+        base_url = app.state.config.base_url.rstrip("/")
+        allowed = {base_url}
+        if "localhost" in base_url or "127.0.0.1" in base_url:
+            allowed.add("http://localhost:5173")
+        if origin.rstrip("/") not in allowed:
+            await websocket.close(code=4403)
+            return
     token = websocket.cookies.get(SESSION_COOKIE)
     user_id: int | None = None
     is_superadmin = False
@@ -357,7 +390,7 @@ async def _run_search(
     if source == "local":
         # TrackInfo-compatible rows: the panel Queue button enqueues
         # {query: uri, source: "local"} against MusicService.enqueue.
-        rows = search_local_for_guild(config, guild_id, q, performer=performer)
+        rows = await asyncio.to_thread(search_local_for_guild, config, guild_id, q, performer=performer)
         for row in rows:
             row.update(
                 {
@@ -466,7 +499,9 @@ async def create_upload(
     if content_length and content_length.isdigit() and int(content_length) > limit_bytes:
         raise HTTPException(status_code=413, detail=f"The file is larger than {config.max_upload_mb} MB")
     try:
-        row = save_upload(config, guild_id, user.discord_id, file.filename or "", file.file)
+        row = await asyncio.to_thread(
+            save_upload, config, guild_id, user.discord_id, file.filename or "", file.file
+        )
     except FileTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except ValueError as exc:
@@ -490,7 +525,7 @@ async def get_uploads(
     config: Config = Depends(get_config),
 ) -> list[dict[str, Any]]:
     """This guild's uploads, newest first; the uploader id marks own files."""
-    return list_guild_uploads(config, guild_id)
+    return await asyncio.to_thread(list_guild_uploads, config, guild_id)
 
 
 @router.delete("/uploads/{rel_path:path}")
@@ -864,7 +899,7 @@ async def playlist_preview(
         session = await music.open_playlist(body.query, body.source)
     except MusicServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
+    except wavelink.LavalinkException as exc:
         # A dead Lavalink node (e.g. the bot cannot reach Discord) must read
         # as a temporary outage, not a 500.
         raise HTTPException(

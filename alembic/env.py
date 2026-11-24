@@ -42,7 +42,7 @@ def do_run_migrations(connection: Connection) -> None:
 
 def _run_migrations(engine: Engine) -> None:
     with engine.connect() as connection:
-        connection.run_sync(do_run_migrations)
+        do_run_migrations(connection)
     engine.dispose()
 
 

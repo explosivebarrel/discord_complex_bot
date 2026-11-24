@@ -41,7 +41,11 @@ def audio_to_whisper_array(path: Path) -> np.ndarray:
         "16000",
         "-",
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        logger.warning("ffmpeg timed out decoding %s", path)
+        return np.zeros(0, dtype=np.float32)
     if res.returncode != 0 or not res.stdout:
         return np.zeros(0, dtype=np.float32)
     audio = np.frombuffer(res.stdout, dtype=np.float32).copy()
@@ -113,7 +117,11 @@ def read_opus_chunk(path: Path, offset_s: float, duration_s: float) -> np.ndarra
         "16000",
         "-",
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        logger.warning("ffmpeg timed out decoding %s", path)
+        return np.zeros(0, dtype=np.float32)
     if res.returncode != 0 or not res.stdout:
         return np.zeros(0, dtype=np.float32)
     audio = np.frombuffer(res.stdout, dtype=np.float32).copy()
@@ -518,7 +526,7 @@ def probe_recording_duration(session_dir: Path) -> float:
             res = _sub.run(
                 ["ffprobe", "-v", "error", "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(mixed)],
-                stdout=_sub.PIPE, stderr=_sub.DEVNULL,
+                stdout=_sub.PIPE, stderr=_sub.DEVNULL, timeout=15,
             )
             if res.returncode == 0 and res.stdout.strip():
                 return float(res.stdout.strip())

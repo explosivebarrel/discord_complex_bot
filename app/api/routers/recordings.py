@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,6 +14,8 @@ from pydantic import BaseModel
 from app.api.deps import CurrentUser, get_bot, get_config, get_db, get_recorder, require_section_access
 from app.core.db import Database
 from app.core.services.recorder import RecordingError, format_transcript_srt, format_transcript_txt
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from app.core.config import Config
@@ -180,9 +184,15 @@ async def recording_details(
         segments = await db.get_segments(recording_id)
     speakers: dict[int, str] = {}
     for seg in segments:
-        uid = int(seg["user_id"])
+        try:
+            uid = int(seg["user_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
         name = seg.get("username")
-        if uid not in speakers or (speakers[uid].startswith("user ") and name and not name.startswith("user ")):
+        existing_name = speakers.get(uid)
+        if existing_name is None or (
+            existing_name.startswith("user ") and name and not name.startswith("user ")
+        ):
             speakers[uid] = name or f"user {uid}"
     directory = _recording_dir(config, guild_id, recording_id)
     # Speakers with audio on disk (the transcript may lag the files).
@@ -219,7 +229,11 @@ async def recording_details(
             avatar_url = member.display_avatar.url if getattr(member, "display_avatar", None) else None
             is_bot = bool(getattr(member, "bot", False))
         elif user_obj:
-            display_name = getattr(user_obj, "global_name", None) or getattr(user_obj, "display_name", None) or user_obj.name
+            display_name = (
+                getattr(user_obj, "global_name", None)
+                or getattr(user_obj, "display_name", None)
+                or user_obj.name
+            )
             avatar_url = user_obj.display_avatar.url if getattr(user_obj, "display_avatar", None) else None
             is_bot = bool(getattr(user_obj, "bot", False))
         elif bot and bot.user and bot.user.id == uid:
@@ -249,7 +263,7 @@ async def update_recording_metadata(
     recording = await db.get_recording(recording_id, guild_id)
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
-    if recording["started_by"] != user.discord_id and not user.is_superadmin:
+    if str(recording["started_by"]) != str(user.discord_id) and not user.is_superadmin:
         raise HTTPException(status_code=403, detail="Forbidden")
     updated = await db.update_recording_metadata(
         recording_id,
@@ -269,10 +283,16 @@ async def retranscribe_recording(
     recording_id: int,
     payload: RetranscribePayload = RetranscribePayload(),
     user: CurrentUser = Depends(section),
+    db: Database = Depends(get_db),
     recorder: Any = Depends(get_recorder),
 ) -> dict[str, Any]:
     if recorder is None:
         raise HTTPException(status_code=503, detail="Recorder service is not available")
+    recording = await db.get_recording(recording_id, guild_id)
+    if recording is None:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    if str(recording["started_by"]) != str(user.discord_id) and not user.is_superadmin:
+        raise HTTPException(status_code=403, detail="Forbidden")
     try:
         return await recorder.retranscribe(
             recording_id=recording_id,
@@ -290,10 +310,16 @@ async def retranscribe_recording_range(
     recording_id: int,
     payload: RetranscribeRangePayload,
     user: CurrentUser = Depends(section),
+    db: Database = Depends(get_db),
     recorder: Any = Depends(get_recorder),
 ) -> list[dict[str, Any]]:
     if recorder is None:
         raise HTTPException(status_code=503, detail="Recorder service is not available")
+    recording = await db.get_recording(recording_id, guild_id)
+    if recording is None:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    if str(recording["started_by"]) != str(user.discord_id) and not user.is_superadmin:
+        raise HTTPException(status_code=403, detail="Forbidden")
     try:
         user_id_val: int | None = None
         if payload.user_id is not None:
@@ -366,7 +392,7 @@ async def recording_peaks(
 
         uids = [u.strip() for u in user_id.split(",") if u.strip().isdigit()]
         if uids:
-            mixed_custom = mix_speaker_tracks(directory, uids)
+            mixed_custom = await asyncio.to_thread(mix_speaker_tracks, directory, uids)
             if mixed_custom and mixed_custom.is_file():
                 source = mixed_custom
                 use_opus = mixed_custom.suffix == ".opus"
@@ -395,8 +421,17 @@ async def recording_peaks(
         raise HTTPException(status_code=404, detail="Audio not found")
 
     import hashlib
-    clean_key = hashlib.md5(user_id.encode("utf-8")).hexdigest()[:12] if ("," in user_id or len(user_id) > 24) else user_id
+
+    clean_key = (
+        hashlib.md5(user_id.encode("utf-8")).hexdigest()[:12]
+        if ("," in user_id or len(user_id) > 24)
+        else user_id
+    )
     cache = directory / f"peaks_{clean_key}_{buckets}_{int(source.stat().st_mtime)}.json"
+    return await asyncio.to_thread(_compute_peaks_sync, source, cache, use_opus, buckets)
+
+
+def _compute_peaks_sync(source: Path, cache: Path, use_opus: bool, buckets: int) -> dict[str, Any]:
     if cache.is_file():
         try:
             return {"peaks": json.loads(cache.read_text(encoding="utf-8")), "cached": True}
@@ -407,7 +442,6 @@ async def recording_peaks(
 
     peaks: list[float] = []
     if use_opus:
-        import shutil
         import subprocess
 
         if not shutil.which("ffmpeg"):
@@ -428,7 +462,7 @@ async def recording_peaks(
             "8000",
             "-",
         ]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
         if res.returncode == 0 and res.stdout:
             raw_samples = np.frombuffer(res.stdout, dtype=np.int16).astype(np.float32) / 32768.0
             if len(raw_samples) > 0:
@@ -537,8 +571,9 @@ async def recording_download(
     if fmt == "srt":
         srt_file = directory / "transcript.srt"
         if srt_file.is_file():
+            content = await asyncio.to_thread(srt_file.read_text, encoding="utf-8")
             return PlainTextResponse(
-                srt_file.read_text(encoding="utf-8"),
+                content,
                 media_type="application/x-subrip",
                 headers={"Content-Disposition": f'attachment; filename="recording-{recording_id}.srt"'},
             )
@@ -554,8 +589,9 @@ async def recording_download(
     if fmt == "json":
         json_file = directory / "transcript.json"
         if json_file.is_file():
+            content = await asyncio.to_thread(json_file.read_text, encoding="utf-8")
             return PlainTextResponse(
-                json_file.read_text(encoding="utf-8"),
+                content,
                 media_type="application/json",
                 headers={"Content-Disposition": f'attachment; filename="recording-{recording_id}.json"'},
             )
@@ -564,7 +600,7 @@ async def recording_download(
             segments = await db.get_segments(recording_id)
         return PlainTextResponse(
             json.dumps(
-                {"recording_id": recording_id, "guild_id": guild_id, "segments": segments},
+                {"recording_id": recording_id, "guild_id": str(guild_id), "segments": segments},
                 ensure_ascii=False,
                 indent=2,
             ),
@@ -573,8 +609,9 @@ async def recording_download(
         )
     txt_file = directory / "transcript.txt"
     if txt_file.is_file():
+        content = await asyncio.to_thread(txt_file.read_text, encoding="utf-8")
         return PlainTextResponse(
-            txt_file.read_text(encoding="utf-8"),
+            content,
             media_type="text/plain",
             headers={"Content-Disposition": f'attachment; filename="recording-{recording_id}.txt"'},
         )
@@ -613,7 +650,7 @@ async def recording_audio_stream(
 
         uids = [u.strip() for u in user_id.split(",") if u.strip().isdigit()]
         if uids:
-            mixed_custom = mix_speaker_tracks(directory, uids)
+            mixed_custom = await asyncio.to_thread(mix_speaker_tracks, directory, uids)
             if mixed_custom and mixed_custom.is_file():
                 return FileResponse(
                     path=mixed_custom,
@@ -666,10 +703,12 @@ async def recording_audio_stream(
         from app.core.services.recorder_utils import compress_recording_audio
 
         speaker_opuses = sorted(p for p in directory.glob("*.opus") if p.name != "mixed.opus")
-        speaker_wavs = sorted(p for p in directory.glob("*.wav") if p.name != "mixed.wav" and p.stat().st_size > 44)
+        speaker_wavs = sorted(
+            p for p in directory.glob("*.wav") if p.name != "mixed.wav" and p.stat().st_size > 44
+        )
         if len(speaker_wavs) > 1:
             try:
-                compress_recording_audio(directory, timeout=30.0)
+                await asyncio.to_thread(compress_recording_audio, directory, timeout=30.0)
                 if path_opus.is_file():
                     return FileResponse(
                         path=path_opus,
@@ -678,7 +717,7 @@ async def recording_audio_stream(
                         content_disposition_type="inline",
                     )
             except Exception:
-                pass
+                logger.warning("On-the-fly mix failed for recording #%s", recording_id, exc_info=True)
         if speaker_opuses:
             return FileResponse(
                 path=speaker_opuses[0],
@@ -729,11 +768,11 @@ async def delete_recording(
         raise HTTPException(status_code=404, detail="Recording not found")
     # The person who started it may clean up after themselves; otherwise
     # only a bot super-admin (the section itself is already admin-gated).
-    if recording["started_by"] != user.discord_id and not user.is_superadmin:
+    if str(recording["started_by"]) != str(user.discord_id) and not user.is_superadmin:
         raise HTTPException(
             status_code=403, detail="Only the starter or a super-admin can delete a recording"
         )
     if not await db.delete_recording(recording_id, guild_id):
         raise HTTPException(status_code=404, detail="Recording not found")
-    shutil.rmtree(_recording_dir(config, guild_id, recording_id), ignore_errors=True)
+    await asyncio.to_thread(shutil.rmtree, _recording_dir(config, guild_id, recording_id), True)
     return {"status": "ok"}

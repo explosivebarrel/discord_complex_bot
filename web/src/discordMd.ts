@@ -5,7 +5,12 @@ export interface MdContext {
 }
 
 function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function escapeHtmlAttr(s: string): string {
@@ -125,7 +130,7 @@ function inline(s: string): string {
   t = t.replace(/~~([^~]+)~~/g, "<s>$1</s>");
   t = t.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   t = t.replace(/_([^_\n]+)_/g, "<em>$1</em>");
-  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  t = t.replace(/(^|[\s(])((?:https?:\/\/)[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>');
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s"']+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  t = t.replace(/(^|[\s(])((?:https?:\/\/)[^\s<"']+)/g, '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>');
   return t || "<br>";
 }

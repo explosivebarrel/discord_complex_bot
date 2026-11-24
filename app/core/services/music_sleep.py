@@ -44,7 +44,13 @@ class MusicSleepMixin:
         volume = self.sleep_volume.pop(guild_id, None)
         player = self.get_player(guild_id)
         if volume is not None and player is not None:
-            asyncio.create_task(player.set_volume(volume))
+            async def _restore_vol() -> None:
+                try:
+                    await player.set_volume(volume)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            asyncio.create_task(_restore_vol())
 
     async def _sleep_run(self, guild_id: int, seconds: float) -> None:
         try:

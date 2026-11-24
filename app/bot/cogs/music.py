@@ -49,6 +49,10 @@ class MusicCog(commands.Cog):
         except MusicServiceError as exc:
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
+        except Exception:  # noqa: BLE001
+            logger.exception("Unexpected error in /play")
+            await interaction.followup.send("❌ Failed to play this track.", ephemeral=True)
+            return
         if result["now_playing"]:
             await interaction.followup.send(f"▶️ Now playing: **{result['title']}**")
         else:
@@ -290,10 +294,13 @@ class MusicCog(commands.Cog):
     @commands.Cog.listener()
     async def on_wavelink_inactive_player(self, player: wavelink.Player) -> None:
         # The node dispatches this event after 300 seconds without activity. Leave the voice channel.
-        if player.guild is not None:
-            await self.bot.music.disconnect(player.guild.id)
-        else:
-            await player.disconnect()
+        try:
+            if player.guild is not None:
+                await self.bot.music.disconnect(player.guild.id)
+            else:
+                await player.disconnect()
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to disconnect inactive player")
 
     @commands.Cog.listener()
     async def on_wavelink_node_ready(self, payload: wavelink.NodeReadyEventPayload) -> None:

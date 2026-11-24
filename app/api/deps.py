@@ -296,7 +296,7 @@ async def _guild_access(
     if mock is not None:
         return mock != "guest", mock in ("admin", "owner")
     try:
-        from app.api.sessions import fetch_guilds_with_retry
+        from app.api.sessions import SessionExpiredError, fetch_guilds_with_retry
 
         guilds = await fetch_guilds_with_retry(oauth, db, user)
         payload = next((g for g in guilds if int(g["id"]) == guild_id), None)
@@ -304,6 +304,8 @@ async def _guild_access(
         is_discord_admin = _guild_payload_is_admin(payload) if payload else False
         _store_access(user, guild_id, is_member, is_discord_admin)
         return is_member, is_discord_admin
+    except SessionExpiredError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception:  # noqa: BLE001 - API hiccup should not lock the user out; try cache below
         guild = bot.get_guild(guild_id)
         member = guild.get_member(user.discord_id) if guild else None

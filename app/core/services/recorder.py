@@ -207,8 +207,8 @@ class RecorderService:
         min_free_mb = max(100, getattr(self.config, "recording_min_disk_mb", 2048))
         try:
             rec_root = Path(self.config.recordings_dir)
-            rec_root.mkdir(parents=True, exist_ok=True)
-            free_mb = shutil.disk_usage(rec_root).free // (1024 * 1024)
+            await asyncio.to_thread(rec_root.mkdir, parents=True, exist_ok=True)
+            free_mb = (await asyncio.to_thread(shutil.disk_usage, rec_root)).free // (1024 * 1024)
             if free_mb < min_free_mb:
                 raise RecordingError(
                     f"Insufficient disk space to start recording: {free_mb} MB available "
@@ -271,10 +271,13 @@ class RecorderService:
         session_dir = Path(self.config.recordings_dir) / str(guild_id) / str(row["id"])
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        sink = SpeakerSink(session_dir, dump_dave=self.config.record_debug, record_bots=self.config.record_bots)
+        sink = SpeakerSink(
+            session_dir, dump_dave=self.config.record_debug, record_bots=self.config.record_bots
+        )
         try:
             vc = await channel.connect(cls=voice_recv.VoiceRecvClient, self_deaf=False)
-        except discord.ClientException as exc:
+        except Exception as exc:
+            await asyncio.to_thread(sink.cleanup)
             await self.db.update_recording_status(row["id"], "failed", error=str(exc)[:500])
             raise RecordingError(f"Failed to connect: {exc}") from exc
         vc.listen(sink)
@@ -334,17 +337,35 @@ class RecorderService:
             await vc.disconnect()
         except Exception:
             logger.exception("Recording voice client disconnect failed")
-        sink.cleanup()  # closes the wav files
+        await asyncio.to_thread(sink.cleanup)  # closes the wav files
+        users = (
+            sink.snapshot_users()
+            if hasattr(sink, "snapshot_users")
+            else dict(getattr(sink, "_users", {}))
+        )
         session.speaker_files = {
             uid: Path(self.config.recordings_dir) / str(guild_id) / str(session.recording_id) / f"{uid}.wav"
-            for uid in sink._users
+            for uid in users
         }
-        session.usernames = dict(sink._users)
-        session.first_offsets = dict(sink._first_offset)
-        session.chunks = list(getattr(sink, "_chunks_meta", []))
+        session.usernames = users
+        session.first_offsets = (
+            sink.snapshot_first_offsets()
+            if hasattr(sink, "snapshot_first_offsets")
+            else dict(getattr(sink, "_first_offset", {}))
+        )
+        session.chunks = (
+            sink.snapshot_chunks()[0]
+            if hasattr(sink, "snapshot_chunks")
+            else list(getattr(sink, "_chunks_meta", []))
+        )
         # Recording duration: the latest per-user activity timestamp the
         # sink tracked (recording-relative seconds).
-        duration_s = max(getattr(sink, "_last_time", {}).values(), default=0.0)
+        last_times = (
+            sink.snapshot_last_time()
+            if hasattr(sink, "snapshot_last_time")
+            else getattr(sink, "_last_time", {})
+        )
+        duration_s = max(last_times.values(), default=0.0)
         session.duration_s = round(duration_s, 2)
 
         total_bytes = sum(p.stat().st_size for p in session.speaker_files.values() if p.exists())
@@ -610,14 +631,11 @@ class RecorderService:
     # --- live panel state (payload + ws broadcasts) ---
 
     def _session_size_bytes(self, session: RecordingSession) -> int:
-        """Total size of the session dir (wavs + artifacts), for the dock."""
-        try:
-            session_dir = (
-                Path(self.config.recordings_dir) / str(session.guild_id) / str(session.recording_id)
-            )
-            return sum(f.stat().st_size for f in session_dir.rglob("*") if f.is_file())
-        except Exception:
-            return 0
+        """Approximate size of the captured audio in bytes without blocking disk walks."""
+        sink = session.sink
+        if sink is not None and hasattr(sink, "_frames"):
+            return int(getattr(sink, "_frames", 0)) * 2
+        return 0
 
     def _participant_entries(self, session: RecordingSession) -> list[dict[str, Any]]:
         """Everyone connected to the voice channel (not only speakers), with
@@ -633,7 +651,11 @@ class RecorderService:
                 "speaking": member.id in session.speaking,
             }
         # Speakers without a cached member (rare) still show up.
-        users = getattr(session.sink, "_users", {}) if session.sink is not None else {}
+        sink = session.sink
+        if sink is not None and hasattr(sink, "snapshot_users"):
+            users = sink.snapshot_users()
+        else:
+            users = dict(getattr(sink, "_users", {})) if sink is not None else {}
         for uid, name in users.items():
             if uid not in entries:
                 entries[uid] = {
@@ -696,13 +718,18 @@ class RecorderService:
                 sink = session.sink
                 if sink is None:
                     return
+                if hasattr(sink, "snapshot_speaking"):
+                    last_packet_at, users_map = sink.snapshot_speaking()
+                else:
+                    last_packet_at = dict(getattr(sink, "_last_packet_at", {}))
+                    users_map = dict(getattr(sink, "_users", {}))
                 active = {
                     uid
-                    for uid, t in getattr(sink, "_last_packet_at", {}).items()
+                    for uid, t in last_packet_at.items()
                     if now - t < 0.45 and uid > 0
                 }
                 for uid in sorted(active | set(session.speaking)):
-                    name = getattr(sink, "_users", {}).get(uid, f"user {uid}")
+                    name = users_map.get(uid, f"user {uid}")
                     if uid in active and uid not in session.speaking:
                         session.speaking.add(uid)
                         await self._broadcast_speaking(session.guild_id, uid, name, True)
@@ -794,15 +821,20 @@ class RecorderService:
         while True:
             await asyncio.sleep(1)
             sink = session.sink
-            meta = list(getattr(sink, "_chunks_meta", [])) if sink else []
+            if sink is not None and hasattr(sink, "snapshot_chunks"):
+                meta, _ = sink.snapshot_chunks()
+            else:
+                meta = list(getattr(sink, "_chunks_meta", [])) if sink else []
             if self.draft_subscribers.get(session.guild_id, 0) <= 0:
                 # Nobody is subscribed to live drafts: keep cursor at the tip so
                 # we don't backfill ancient chunks when someone opens the tab later!
                 processed = len(meta)
                 session.draft_chunk_cursor = processed
                 continue
-            if session.vc is None or not session.vc.is_connected():
+            if self.sessions.get(session.guild_id) is not session:
                 return
+            if session.vc is None or not session.vc.is_connected():
+                continue
             new_chunks = meta[processed:]
             if not new_chunks:
                 continue
@@ -937,7 +969,7 @@ class RecorderService:
             min_free_mb = max(100, getattr(self.config, "recording_min_disk_mb", 2048))
             try:
                 rec_dir = Path(self.config.recordings_dir)
-                free_mb = shutil.disk_usage(rec_dir).free // (1024 * 1024)
+                free_mb = (await asyncio.to_thread(shutil.disk_usage, rec_dir)).free // (1024 * 1024)
                 if free_mb < min_free_mb:
                     logger.warning(
                         "Recording #%s: free disk space critically low (%d MB < %d MB); auto-stopping",
@@ -971,14 +1003,15 @@ class RecorderService:
         root = Path(self.config.recordings_dir)
         if not root.is_dir():
             return 0
-        try:
+
+        def _purge_sync() -> int:
+            count = 0
             for guild_dir in root.iterdir():
                 if not guild_dir.is_dir():
                     continue
                 for rec_dir in guild_dir.iterdir():
                     if not rec_dir.is_dir():
                         continue
-                    # Only purge WAVs if mixed.opus or speaker .opus exist
                     has_opus = (rec_dir / "mixed.opus").is_file() or any(rec_dir.glob("*.opus"))
                     if not has_opus:
                         continue
@@ -986,9 +1019,13 @@ class RecorderService:
                         try:
                             if wav.stat().st_mtime < cutoff:
                                 wav.unlink(missing_ok=True)
-                                purged += 1
+                                count += 1
                         except OSError:
                             pass
+            return count
+
+        try:
+            purged = await asyncio.to_thread(_purge_sync)
             if purged:
                 logger.info("Purged %d stale raw .wav files older than %d days", purged, days)
         except Exception:
@@ -1029,7 +1066,7 @@ class RecorderService:
                 session_dir = (
                     Path(self.config.recordings_dir) / str(row["guild_id"]) / str(row["id"])
                 )
-                duration = round(probe_recording_duration(session_dir), 2)
+                duration = round(await asyncio.to_thread(probe_recording_duration, session_dir), 2)
                 if duration > 0:
                     await self.db.update_recording_duration(row["id"], duration)
                     fixed += 1
@@ -1066,16 +1103,28 @@ class RecorderService:
                         await self.db.update_recording_status(rid, "queued", error="")
                         await self.retranscribe(rid, gid)
                         requeued += 1
-                        logger.info("Re-queued recording #%s after restart (%s audio file(s) found)", rid, len(audio_files))
+                        logger.info(
+                            "Re-queued recording #%s after restart (%s audio file(s) found)",
+                            rid,
+                            len(audio_files),
+                        )
                     except Exception:
                         logger.exception("Failed to re-queue recording #%s", rid)
-                        await self.db.update_recording_status(rid, "failed", error="Interrupted by a bot restart.")
+                        await self.db.update_recording_status(
+                            rid, "failed", error="Interrupted by a bot restart."
+                        )
                         failed += 1
                 else:
-                    await self.db.update_recording_status(rid, "failed", error="No audio was captured before restart.")
+                    await self.db.update_recording_status(
+                        rid, "failed", error="No audio was captured before restart."
+                    )
                     failed += 1
             if requeued or failed:
-                logger.info("Startup recording recovery: %s re-queued for transcription, %s marked failed", requeued, failed)
+                logger.info(
+                    "Startup recording recovery: %s re-queued for transcription, %s marked failed",
+                    requeued,
+                    failed,
+                )
         except Exception:
             logger.exception("Stale-recording recovery failed")
 
@@ -1115,8 +1164,11 @@ class RecorderService:
                 try:
                     import tarfile
 
-                    with tarfile.open(chunks_tar, "r:gz") as tar:
-                        tar.extractall(session_dir)
+                    def _extract_tar() -> None:
+                        with tarfile.open(chunks_tar, "r:gz") as tar:
+                            tar.extractall(session_dir, filter="data")
+
+                    await asyncio.to_thread(_extract_tar)
                 except Exception:
                     logger.exception(
                         "Failed to extract chunks.tar.gz for recording #%s", session.recording_id
@@ -1339,8 +1391,12 @@ class RecorderService:
                 pass
         for guild_id in list(self.sessions):
             session = self.sessions.pop(guild_id)
-            if session.watch_task is not None:
-                session.watch_task.cancel()
+            for t in (session.watch_task, session.draft_task, session.speaking_task):
+                if t is not None:
+                    t.cancel()
+            draft_t = self._draft_tasks.pop(guild_id, None)
+            if draft_t is not None:
+                draft_t.cancel()
             if session.vc is not None:
                 try:
                     asyncio.get_running_loop().create_task(session.vc.disconnect())

@@ -79,7 +79,7 @@ export interface ModerationAction {
     cached query (a forced re-search follows), "miss" from a live search. */
 export interface NotificationInfo {
   id: number | null;
-  guild_id: number | null;
+  guild_id: string | null;
   category: "player" | "availability";
   title: string;
   body: string;
@@ -272,7 +272,7 @@ export interface AvailabilityResponse {
 export interface GuildSettings {
   guild: { id: string; name: string; member_count?: number };
   default_voice_channel_id: string | null;
-  admin_role_ids: number[];
+  admin_role_ids: string[];
   admins: string[];
   autoplay_enabled: boolean;
   autoplay_query: string;
@@ -302,7 +302,7 @@ export interface VoiceRecordingInfo {
   error: string;
   title: string;
   duration_s: number;
-  speakers?: { user_id: string; username: string; avatar_url?: string | null }[];
+  speakers?: { user_id: string; username: string; avatar_url?: string | null; is_bot?: boolean }[];
 }
 
 /** Live recording snapshot for the Recorder dock and graph. */
@@ -389,7 +389,9 @@ export interface ComposerData {
 
 async function handle<T>(resp: Response): Promise<T> {
   if (resp.status === 401) {
-    window.location.href = "/login";
+    if (window.location.pathname !== "/login") {
+      window.location.href = "/login";
+    }
     throw new Error("unauthorized");
   }
   if (!resp.ok) {
@@ -458,7 +460,7 @@ export const api = {
 
   search: (guildId: string, q: string, source: string = "yt", fresh = false, performer = false) =>
     fetch(
-      `/api/guilds/${guildId}/player/search?q=${encodeURIComponent(q)}&source=${source}${fresh ? "&fresh=true" : ""}${performer ? "&performer=true" : ""}`,
+      `/api/guilds/${guildId}/player/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}${fresh ? "&fresh=true" : ""}${performer ? "&performer=true" : ""}`,
     ).then((r) => handle<SearchResponse>(r)),
 
   uploadTrack: (guildId: string, file: File) => {
@@ -792,7 +794,7 @@ export const api = {
     ),
 
   recordingPeaks: (guildId: string, id: number, userId: string, buckets = 400) =>
-    fetch(`/api/guilds/${guildId}/recordings/${id}/peaks?user_id=${userId}&buckets=${buckets}`).then((r) =>
+    fetch(`/api/guilds/${guildId}/recordings/${id}/peaks?user_id=${encodeURIComponent(userId)}&buckets=${buckets}`).then((r) =>
       handle<{ peaks: number[]; cached: boolean }>(r),
     ),
 
@@ -822,7 +824,7 @@ export const api = {
     body: {
       start_s: number;
       end_s: number;
-      user_id?: string | number | null;
+      user_id?: string | null;
       language?: string | null;
       prompt?: string | null;
     },

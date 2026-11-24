@@ -28,26 +28,30 @@ class NowPlayingView(discord.ui.View):
     async def pause_toggle(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         # Acknowledge first: the toggle itself (a state round-trip) can
         # outlive Discord's 3-second interaction window.
-        await interaction.response.defer_update()
         try:
+            await interaction.response.defer_update()
             music = interaction.client.music
             state = await music.get_state(interaction.guild_id)
             paused = bool((state.get("current") or {}).get("paused"))
             await music.set_paused(interaction.guild_id, not paused)
             await interaction.edit_original_response(view=NowPlayingView(paused=not paused))
+        except discord.NotFound:
+            return
         except Exception:  # noqa: BLE001 - the button must never sit on an error
             logger.exception("NP pause toggle failed")
             await interaction.followup.send("Playback control failed — try again.", ephemeral=True)
 
     @discord.ui.button(emoji="⏭", label="Skip", style=discord.ButtonStyle.secondary, custom_id="np:skip")
     async def skip(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        await interaction.response.defer_update()
         try:
+            await interaction.response.defer_update()
             result = await interaction.client.music.request_skip(interaction.guild_id, interaction.user.id)
             if not result.get("skipped"):
                 await interaction.followup.send(
                     f"Skip vote: {result.get('votes')}/{result.get('needed')}", ephemeral=True
                 )
+        except discord.NotFound:
+            return
         except Exception:  # noqa: BLE001
             logger.exception("NP skip failed")
             await interaction.followup.send("Skip failed — try again.", ephemeral=True)

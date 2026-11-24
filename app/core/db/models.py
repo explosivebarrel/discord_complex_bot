@@ -7,6 +7,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Float,
+    Index,
     Integer,
     SmallInteger,
     String,
@@ -105,6 +106,7 @@ class UserApiToken(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_guild_action_created", "guild_id", "action", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     guild_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
@@ -125,6 +127,7 @@ class SystemSetting(Base):
 
 class PlayHistory(Base):
     __tablename__ = "play_history"
+    __table_args__ = (Index("ix_play_history_guild_played", "guild_id", "played_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     guild_id: Mapped[int] = mapped_column(BigInteger, index=True)
@@ -140,6 +143,7 @@ class PlayHistory(Base):
 
 class ModWarning(Base):
     __tablename__ = "mod_warnings"
+    __table_args__ = (Index("ix_mod_warnings_guild_user", "guild_id", "user_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     guild_id: Mapped[int] = mapped_column(BigInteger, index=True)
@@ -343,6 +347,7 @@ class VoiceRecordingSegment(Base):
     """
 
     __tablename__ = "voice_recording_segments"
+    __table_args__ = (Index("ix_vrs_recording_user", "recording_id", "user_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     recording_id: Mapped[int] = mapped_column(Integer, index=True)

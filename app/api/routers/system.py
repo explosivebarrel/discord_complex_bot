@@ -59,14 +59,16 @@ def _write_env_line(env_path: Any, key: str, value: str) -> bool:
     import tempfile
     from pathlib import Path
 
+    if "\r" in value or "\n" in value or "\x00" in value:
+        return False
     p = Path(env_path)
     try:
         text = p.read_text(encoding="utf-8")
     except OSError:
         return False
     line = f"{key}={value}"
-    if re.search(rf"(?m)^{key}=", text):
-        text = re.sub(rf"(?m)^{key}=.*$", line, text)
+    if re.search(rf"(?m)^{re.escape(key)}=", text):
+        text = re.sub(rf"(?m)^{re.escape(key)}=.*$", lambda _m: line, text)
     else:
         text = text.rstrip() + f"\n{line}\n"
     temp_name: str | None = None
@@ -366,7 +368,10 @@ async def update_youtube(
     await db.set_system_setting(YT_TOKEN_KEY, stored)
     await db.audit("admin.update_youtube_config", actor_id=user.discord_id, actor_kind="web")
 
-    raw = await admin.get_youtube_config()
+    try:
+        raw = await admin.get_youtube_config()
+    except LavalinkAdminError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "oauth_configured": bool(raw.get("refreshToken")),
         "refresh_token_masked": LavalinkAdmin.mask_token(raw.get("refreshToken")),

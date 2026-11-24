@@ -33,7 +33,8 @@ class RecordCog(commands.GroupCog, group_name="record"):
             return False
         if user.guild_permissions.administrator:
             return True
-        if any(role.id in json.loads(settings.admin_role_ids or "[]") for role in user.roles):
+        admin_roles = set(json.loads(settings.admin_role_ids or "[]"))
+        if any(role.id in admin_roles for role in user.roles):
             return True
         return user.id in await self.bot.db.list_guild_admins(guild.id)
 
@@ -71,6 +72,9 @@ class RecordCog(commands.GroupCog, group_name="record"):
         except RecordingError as exc:
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
             return
+        except Exception:  # noqa: BLE001
+            await interaction.followup.send("❌ Unexpected error starting recording.", ephemeral=True)
+            return
         await interaction.followup.send(
             f"🔴 Recording **#{row['id']}** in **{target.name}**. Use `/record stop` to finish.",
             ephemeral=True,
@@ -86,6 +90,9 @@ class RecordCog(commands.GroupCog, group_name="record"):
             row = await self.bot.music.recorder.stop(interaction.guild_id, interaction.user.id)
         except RecordingError as exc:
             await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+        except Exception:  # noqa: BLE001
+            await interaction.followup.send("❌ Unexpected error starting recording.", ephemeral=True)
             return
         if row["status"] == "failed":
             await interaction.followup.send(f"⚠️ Recording stopped: {row['error']}", ephemeral=True)

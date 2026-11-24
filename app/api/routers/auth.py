@@ -248,7 +248,11 @@ async def access_mock_put(
         raise HTTPException(status_code=403, detail="Super-admin only")
     if body.tier is not None and body.tier not in MOCK_TIERS:
         raise HTTPException(status_code=400, detail=f"tier must be one of {MOCK_TIERS} or null")
-    set_access_mock(user.session_id, int(body.guild_id), body.tier)
+    try:
+        gid = int(body.guild_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid guild_id") from exc
+    set_access_mock(user.session_id, gid, body.tier)
     return {"status": "ok"}
 
 

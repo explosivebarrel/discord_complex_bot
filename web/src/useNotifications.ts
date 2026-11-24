@@ -11,9 +11,15 @@ const listeners = new Set<() => void>();
 // every getSnapshot call sends React into an infinite re-render (#185).
 let snapshot = { items, unread: 0, loaded };
 
+function parseUtcMs(ts: string): number {
+  const normalized = ts.endsWith("Z") || ts.includes("+") ? ts : `${ts}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function recompute() {
   const cut = Number(localStorage.getItem(LAST_SEEN_KEY) ?? 0);
-  const unread = items.filter((n) => n.created_at && new Date(n.created_at).getTime() > cut).length;
+  const unread = items.filter((n) => n.created_at && parseUtcMs(n.created_at) > cut).length;
   snapshot = { items, unread, loaded };
 }
 
@@ -38,7 +44,9 @@ export async function loadRecentNotifications() {
   if (loaded) return;
   loaded = true;
   try {
-    items = await api.notifications();
+    const fetched = await api.notifications();
+    const seen = new Set(items.map((x) => x.id));
+    items = [...items, ...fetched.filter((x) => !seen.has(x.id))].slice(0, MAX_ITEMS);
     emit();
   } catch {
     loaded = false;

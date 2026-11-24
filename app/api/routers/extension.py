@@ -8,6 +8,7 @@ Tampermonkey polls @updateURL and reinstalls on version bumps.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,7 +43,7 @@ router = APIRouter(tags=["extension"])
 @router.get("/extension/queue.user.js", include_in_schema=False)
 async def userscript(config: Config = Depends(get_config)) -> Response:
     try:
-        template = SCRIPT_PATH.read_text(encoding="utf-8")
+        template = await asyncio.to_thread(SCRIPT_PATH.read_text, encoding="utf-8")
     except OSError:
         raise HTTPException(status_code=404, detail="Userscript template is missing") from None
     # The script's @connect is a wildcard: the user may reach the bot under
