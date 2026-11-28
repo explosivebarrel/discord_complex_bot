@@ -67,6 +67,20 @@ class Database(
                     sync_conn.execute(
                         text("ALTER TABLE voice_recordings ADD COLUMN language VARCHAR(16) DEFAULT ''")
                     )
+                if cols and "duration_s" not in cols:
+                    sync_conn.execute(
+                        text("ALTER TABLE voice_recordings ADD COLUMN duration_s FLOAT NOT NULL DEFAULT 0.0")
+                    )
+
+                seg_res = sync_conn.execute(text("PRAGMA table_info(voice_recording_segments)"))
+                seg_cols = {row[1] for row in seg_res.fetchall()}
+                if seg_cols and "words" not in seg_cols:
+                    sync_conn.execute(
+                        text(
+                            "ALTER TABLE voice_recording_segments "
+                            "ADD COLUMN words TEXT NOT NULL DEFAULT '[]'"
+                        )
+                    )
 
             await conn.run_sync(_migrate_columns)
 
