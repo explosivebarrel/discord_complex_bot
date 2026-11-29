@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Avatar, Box, Tooltip } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
 import type { RecordingActive } from "../../api";
@@ -88,6 +88,7 @@ export function ParticipantGraph({
   const theme = useTheme();
   const participants = active.participants;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lineRefs = useRef<Map<string, SVGLineElement | null>>(new Map());
   const nodeRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const posRef = useRef<Map<string, P>>(new Map());
@@ -95,24 +96,26 @@ export function ParticipantGraph({
   const dragRef = useRef<DragState | null>(null);
   const speakingRef = useRef(speaking);
   speakingRef.current = speaking;
-  const [bounds, setBounds] = useState({ width: 600, height: 400 });
+  const [bounds, setBounds] = useState<{ width: number; height: number } | null>(null);
+  const prevBoundsRef = useRef<{ width: number; height: number } | null>(null);
+  const waveAmpRef = useRef(0.25);
 
-  // Measure container size to dynamically fill full width and height
-  useEffect(() => {
+  // Measure container size synchronously before first paint so nodes spawn centered
+  useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const updateSize = (w: number, h: number) => {
+      if (w > 50 && h > 50) {
+        setBounds((prev) => (prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+    };
+    updateSize(Math.round(el.clientWidth), Math.round(el.clientHeight));
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 50 && height > 50) {
-          setBounds({ width: Math.round(width), height: Math.round(height) });
-        }
+        updateSize(Math.round(entry.contentRect.width), Math.round(entry.contentRect.height));
       }
     });
     ro.observe(el);
-    if (el.clientWidth > 50 && el.clientHeight > 50) {
-      setBounds({ width: el.clientWidth, height: el.clientHeight });
-    }
     return () => ro.disconnect();
   }, []);
 
@@ -120,9 +123,11 @@ export function ParticipantGraph({
   const idsKey = ids.join(",");
 
   const radius = useMemo(() => {
-    const minDim = Math.min(bounds.width, bounds.height);
-    return Math.max(100, Math.min(minDim * 0.28, 220));
-  }, [bounds.width, bounds.height]);
+    const w = bounds?.width ?? 600;
+    const h = bounds?.height ?? 400;
+    const minDim = Math.min(w, h);
+    return Math.max(90, Math.min(minDim * 0.28, 220));
+  }, [bounds]);
 
   const planarEdges = useMemo(() => {
     return buildPlanarTopology(ids, radius);
@@ -130,10 +135,23 @@ export function ParticipantGraph({
 
   // Initialize or re-center positions for nodes in a circle around center
   useEffect(() => {
+    if (!bounds) return;
     const pos = posRef.current;
     const cx = bounds.width / 2;
     const cy = bounds.height / 2;
     const n = Math.max(participants.length, 1);
+
+    // Shift existing nodes if the container resized
+    const prevB = prevBoundsRef.current;
+    if (prevB && (prevB.width !== bounds.width || prevB.height !== bounds.height)) {
+      const dx = cx - prevB.width / 2;
+      const dy = cy - prevB.height / 2;
+      for (const p of pos.values()) {
+        p.x += dx;
+        p.y += dy;
+      }
+    }
+    prevBoundsRef.current = bounds;
 
     participants.forEach((p, idx) => {
       const uid = String(p.user_id);
@@ -153,7 +171,7 @@ export function ParticipantGraph({
     for (const uid of [...pos.keys()]) {
       if (!participants.some((p) => String(p.user_id) === uid)) pos.delete(uid);
     }
-  }, [idsKey, participants, bounds.width, bounds.height, radius]);
+  }, [idsKey, participants, bounds, radius]);
 
   // Co-speech springs: strengthen edges when speakers are active
   useEffect(() => {
@@ -171,11 +189,89 @@ export function ParticipantGraph({
     }
   }, [speaking, participants]);
 
-  // The physics + paint loop with Hooke's Law springs and fling inertia
+  // The physics + paint loop with Hooke's Law springs, fling inertia and layered waveform backdrop
   useEffect(() => {
+    if (!bounds) return;
     let raf = 0;
     let last = performance.now();
     let decayTimer = 0;
+
+    const paintBackdropWave = (nowMs: number, dt: number) => {
+      const canvas = waveCanvasRef.current;
+      if (!canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = bounds.width;
+      const h = bounds.height;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const isAnySpeaking = speakingRef.current.size > 0;
+      const targetAmp = isAnySpeaking ? Math.min(1.0, 0.55 + speakingRef.current.size * 0.18) : 0.22;
+      waveAmpRef.current += (targetAmp - waveAmpRef.current) * Math.min(1, dt * 4.5);
+
+      const t = nowMs * 0.0012;
+      const midY = h * 0.52;
+      const baseH = Math.min(h * 0.28, 120) * waveAmpRef.current;
+      const primary = theme.palette.primary.main;
+      const secondary = theme.palette.secondary.main;
+
+      const layers = [
+        { freq: 0.0045, speed: 0.85, phase: 0.0, scale: 1.0, color: primary, topA: 0.22, botA: 0.0 },
+        { freq: 0.0068, speed: -1.1, phase: 1.7, scale: 0.82, color: secondary, topA: 0.18, botA: 0.0 },
+        { freq: 0.0092, speed: 1.45, phase: 3.1, scale: 0.65, color: primary, topA: 0.14, botA: 0.0 },
+        { freq: 0.0032, speed: -0.6, phase: 4.5, scale: 1.15, color: secondary, topA: 0.12, botA: 0.0 },
+      ];
+
+      for (const l of layers) {
+        ctx.beginPath();
+        const stepX = Math.max(8, Math.floor(w / 90));
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w + stepX; x += stepX) {
+          const env = Math.sin((Math.min(x, w) / w) * Math.PI);
+          const y =
+            midY +
+            Math.sin(x * l.freq + t * l.speed + l.phase) *
+              Math.cos(x * l.freq * 0.45 - t * 0.5) *
+              baseH *
+              l.scale *
+              (0.35 + 0.65 * env);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+
+        const grad = ctx.createLinearGradient(0, midY - baseH, 0, h);
+        grad.addColorStop(0, alpha(l.color, l.topA));
+        grad.addColorStop(0.65, alpha(l.color, l.topA * 0.35));
+        grad.addColorStop(1, alpha(l.color, l.botA));
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Subtle glowing crest line along the wave top
+        ctx.beginPath();
+        for (let x = 0; x <= w + stepX; x += stepX) {
+          const env = Math.sin((Math.min(x, w) / w) * Math.PI);
+          const y =
+            midY +
+            Math.sin(x * l.freq + t * l.speed + l.phase) *
+              Math.cos(x * l.freq * 0.45 - t * 0.5) *
+              baseH *
+              l.scale *
+              (0.35 + 0.65 * env);
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = alpha(l.color, l.topA * 1.4);
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+      }
+    };
 
     const paint = () => {
       const activeSpeaking = speakingRef.current;
@@ -313,6 +409,7 @@ export function ParticipantGraph({
       }
 
       paint();
+      paintBackdropWave(now, dt);
 
       // Gradual edge decay for speaking history
       decayTimer += dt;
@@ -374,7 +471,7 @@ export function ParticipantGraph({
     drag.lastT = now;
 
     const p = posRef.current.get(uid);
-    if (p) {
+    if (p && bounds) {
       p.x = Math.min(Math.max(px, NODE_R + 8), bounds.width - NODE_R - 8);
       p.y = Math.min(Math.max(py, NODE_R + 8), bounds.height - NODE_R - 8);
       p.vx = 0;
@@ -409,10 +506,23 @@ export function ParticipantGraph({
         WebkitUserSelect: "none",
       }}
     >
+      <canvas
+        ref={waveCanvasRef}
+        style={{
+          position: "absolute",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          pointerEvents: "none",
+          opacity: 0.75,
+          maskImage: "linear-gradient(to right, transparent, black 10%, black 90%, transparent)",
+          WebkitMaskImage: "linear-gradient(to right, transparent, black 10%, black 90%, transparent)",
+        }}
+      />
       <svg
         width="100%"
         height="100%"
-        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+        style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }}
       >
         {planarEdges.map((e) => (
           <line
@@ -444,6 +554,7 @@ export function ParticipantGraph({
             onDragStart={(e) => e.preventDefault()}
           sx={{
             position: "absolute",
+            zIndex: 2,
             top: 0,
             left: 0,
             width: NODE_R * 2,
