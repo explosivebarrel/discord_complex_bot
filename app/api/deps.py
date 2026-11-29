@@ -254,6 +254,20 @@ def _cached_access(user: CurrentUser, guild_id: int) -> tuple[bool, bool] | None
     return is_member, is_discord_admin
 
 
+def is_cached_guild_member(user_id: int, guild_id: int) -> bool | None:
+    """Return cached membership status for (user_id, guild_id), or None if uncached."""
+    import time
+
+    entry = _member_cache.get((user_id, guild_id))
+    if entry is None:
+        return None
+    expires_at, is_member, _ = entry
+    if expires_at < time.monotonic():
+        _member_cache.pop((user_id, guild_id), None)
+        return None
+    return is_member
+
+
 def _store_access(user: CurrentUser, guild_id: int, is_member: bool, is_discord_admin: bool) -> None:
     import time
 

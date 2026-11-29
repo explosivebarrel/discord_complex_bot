@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 router = APIRouter(prefix="/api/guilds/{guild_id}/player", tags=["player"])
 
 # App-level routes (no guild prefix) served from the same module.
+logger = logging.getLogger(__name__)
 root_router = APIRouter(tags=["player"])
 
 
@@ -299,7 +300,7 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     the playhead changes.
     """
 
-    from app.api.deps import hash_token
+    from app.api.deps import hash_token, is_cached_guild_member
     from app.core.db.models import WebSession
     from app.core.db.models import utcnow as _utcnow
     from app.core.services.ws_hub import get_hub
@@ -317,8 +318,20 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
         req_host = (
             websocket.headers.get("x-forwarded-host") or websocket.headers.get("host") or ""
         ).split(",")[0].strip().lower()
-        origin_host = urlparse(origin).netloc.lower()
-        if origin.rstrip("/") not in allowed and (not req_host or origin_host != req_host):
+        parsed_origin = urlparse(origin)
+        origin_host = parsed_origin.netloc.lower()
+        origin_hostname = (parsed_origin.hostname or "").lower()
+        req_hostname = req_host.split(":")[0]
+        if (
+            origin.rstrip("/") not in allowed
+            and (not req_host or (origin_host != req_host and origin_hostname != req_hostname))
+        ):
+            logger.warning(
+                "player_ws rejected: origin=%r not allowed (req_host=%r, base_url=%r)",
+                origin,
+                req_host,
+                base_url,
+            )
             await websocket.close(code=4403)
             return
     token = websocket.cookies.get(SESSION_COOKIE)
@@ -331,15 +344,33 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
             user_id = row.discord_id
             is_superadmin = user_id in app.state.config.superadmin_ids
     if user_id is None:
+        logger.warning("player_ws rejected: missing or expired session cookie (guild_id=%s)", guild_id)
         await websocket.close(code=4401)
         return
     guild = bot.get_guild(guild_id) if bot else None
     if guild is None:
+        logger.warning("player_ws rejected: guild_id=%s not found", guild_id)
         await websocket.close(code=4404)
         return
-    if guild.get_member(user_id) is None and not is_superadmin:
-        await websocket.close(code=4403)
-        return
+    if not is_superadmin and guild.get_member(user_id) is None:
+        cached_member = is_cached_guild_member(user_id, guild_id)
+        if cached_member is False:
+            logger.warning(
+                "player_ws rejected: user_id=%s not member of guild_id=%s (cached)",
+                user_id,
+                guild_id,
+            )
+            await websocket.close(code=4403)
+            return
+        if cached_member is None:
+            try:
+                member = await guild.fetch_member(user_id)
+            except Exception:
+                member = None
+            if member is None:
+                logger.warning("player_ws rejected: user_id=%s not member of guild_id=%s", user_id, guild_id)
+                await websocket.close(code=4403)
+                return
 
     await websocket.accept()
     hub = get_hub(app)
