@@ -764,6 +764,7 @@ async def delete_recording(
     user: CurrentUser = Depends(section),
     db: Database = Depends(get_db),
     config: Config = Depends(get_config),
+    recorder: Any = Depends(get_recorder),
 ) -> dict[str, str]:
     recording = await db.get_recording(recording_id, guild_id)
     if recording is None:
@@ -774,6 +775,10 @@ async def delete_recording(
         raise HTTPException(
             status_code=403, detail="Only the starter or a super-admin can delete a recording"
         )
+    if recording["status"] == "recording":
+        raise HTTPException(status_code=409, detail="Stop the active recording before deleting it")
+    if recorder is not None:
+        recorder.cancel_recording(recording_id)
     if not await db.delete_recording(recording_id, guild_id):
         raise HTTPException(status_code=404, detail="Recording not found")
     await asyncio.to_thread(shutil.rmtree, _recording_dir(config, guild_id, recording_id), True)

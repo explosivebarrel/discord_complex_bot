@@ -108,6 +108,10 @@ class RecordingSession:
     duration_s: float = 0.0
 
 
+class _TranscriptionCancelled(Exception):
+    """Raised when a recording is deleted while queued or transcribing."""
+
+
 class RecorderService:
     """Per-guild recording sessions; one live session per guild.
 
@@ -136,6 +140,17 @@ class RecorderService:
         self._live_model_lock = asyncio.Lock()
         self.draft_subscribers: dict[int, int] = {}
         self._draft_tasks: dict[int, asyncio.Task] = {}
+        self._cancelled_ids: set[int] = set()
+
+    def cancel_recording(self, recording_id: int) -> None:
+        """Mark a queued or transcribing recording as deleted so the worker aborts cleanly."""
+        self._cancelled_ids.add(recording_id)
+
+    async def _ensure_not_cancelled(self, recording_id: int, guild_id: int) -> None:
+        if recording_id in self._cancelled_ids:
+            raise _TranscriptionCancelled()
+        if await self.db.get_recording(recording_id, guild_id) is None:
+            raise _TranscriptionCancelled()
 
     # --- status ---
 
@@ -1047,6 +1062,9 @@ class RecorderService:
         while True:
             session = await self._queue.get()
             try:
+                if session.recording_id in self._cancelled_ids:
+                    self._cancelled_ids.discard(session.recording_id)
+                    continue
                 await self.db.update_recording_status(session.recording_id, "transcribing")
                 await self._transcribe(session)
             except Exception:
@@ -1152,9 +1170,11 @@ class RecorderService:
 
     async def _transcribe(self, session: RecordingSession) -> None:
         segments_out: list[dict] = []
+        session_dir = Path(self.config.recordings_dir) / str(session.guild_id) / str(session.recording_id)
         try:
+            await self._ensure_not_cancelled(session.recording_id, session.guild_id)
             model = await self._get_model()
-            session_dir = Path(self.config.recordings_dir) / str(session.guild_id) / str(session.recording_id)
+            await self._ensure_not_cancelled(session.recording_id, session.guild_id)
             session_dir.mkdir(parents=True, exist_ok=True)
 
             # Extract chunks archive if needed
@@ -1213,6 +1233,8 @@ class RecorderService:
 
             if chunks:
                 for chunk in chunks:
+                    if session.recording_id in self._cancelled_ids:
+                        raise _TranscriptionCancelled()
                     uid = int(chunk["user_id"])
                     sp_wav = session_dir / f"{uid}.wav"
                     sp_opus = session_dir / f"{uid}.opus"
@@ -1267,6 +1289,8 @@ class RecorderService:
                         )
             else:
                 for uid, path in session.speaker_files.items():
+                    if session.recording_id in self._cancelled_ids:
+                        raise _TranscriptionCancelled()
                     if not path.exists() or path.stat().st_size <= 44:
                         continue
                     audio = await asyncio.to_thread(audio_to_whisper_array, path)
@@ -1295,6 +1319,7 @@ class RecorderService:
                             }
                         )
             segments_out.sort(key=lambda s: s["offset_s"])
+            await self._ensure_not_cancelled(session.recording_id, session.guild_id)
 
             # 1. transcript.json: structured format with per-word timestamps
             transcript_data = {
@@ -1346,9 +1371,11 @@ class RecorderService:
                 }
                 for seg in segments_out
             ]
+            await self._ensure_not_cancelled(session.recording_id, session.guild_id)
             await self.db.add_recording_segments(session.recording_id, db_segments)
             # Compress speaker WAVs to timeline-aligned Opus and generate mixed track before marking done
             await asyncio.to_thread(compress_recording_audio, session_dir)
+            await self._ensure_not_cancelled(session.recording_id, session.guild_id)
             await self.db.update_recording_status(session.recording_id, "done")
             # Prune temporary debug dumps to free disk space once transcription succeeded
             if session_dir.exists():
@@ -1362,7 +1389,21 @@ class RecorderService:
                 f"Recording #{session.recording_id}: {len(segments_out)} lines.",
             )
             logger.info("Recording #%s transcribed: %s lines", session.recording_id, len(segments_out))
+        except _TranscriptionCancelled:
+            self._cancelled_ids.discard(session.recording_id)
+            if session_dir.exists():
+                await asyncio.to_thread(shutil.rmtree, session_dir, True)
+            logger.info("Transcription of recording #%s cancelled (recording deleted)", session.recording_id)
         except Exception as exc:
+            if (
+                session.recording_id in self._cancelled_ids
+                or await self.db.get_recording(session.recording_id, session.guild_id) is None
+            ):
+                self._cancelled_ids.discard(session.recording_id)
+                if session_dir.exists():
+                    await asyncio.to_thread(shutil.rmtree, session_dir, True)
+                logger.info("Transcription of recording #%s aborted after deletion", session.recording_id)
+                return
             logger.exception("Transcription of recording #%s failed", session.recording_id)
             await self.db.update_recording_status(session.recording_id, "failed", error=str(exc)[:500])
             await self.notify(session.guild_id, "Transcription failed", str(exc)[:200])

@@ -795,3 +795,39 @@ async def test_retranscribe_range_api_and_service(recordings_api, db, config, tm
     assert (rec_dir / "transcript.json").is_file()
     assert (rec_dir / "transcript.txt").is_file()
     assert "range recognized text" in (rec_dir / "transcript.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_transcribe_aborts_cleanly_when_recording_cancelled(db, tmp_path):
+    from types import SimpleNamespace
+
+    from app.core.services.recorder import RecorderService, RecordingSession
+
+    config = SimpleNamespace(
+        recordings_dir=str(tmp_path),
+        transcribe_model="tiny",
+        transcribe_language="auto",
+        transcribe_threads=1,
+        recorder_bot_token="",
+    )
+    svc = RecorderService(bot=None, db=db, config=config)
+
+    row = await db.add_voice_recording(100, 200, 300, "voice")
+    rec_id = row["id"]
+    session = RecordingSession(
+        recording_id=rec_id,
+        guild_id=100,
+        channel_id=200,
+        started_by=300,
+    )
+
+    # Simulate deleting the recording while queued/transcribing
+    svc.cancel_recording(rec_id)
+    await db.delete_recording(rec_id, 100)
+
+    await svc._transcribe(session)
+
+    # Cancelled transcription must not recreate directory, segments, or notifications
+    assert not (tmp_path / "100" / str(rec_id)).exists()
+    assert await db.get_recording(rec_id, 100) is None
+    assert await db.list_notifications(10) == []
