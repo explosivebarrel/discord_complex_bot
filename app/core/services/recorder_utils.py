@@ -235,9 +235,7 @@ def transcribe_audio_with_vad(
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     try:
-        ts = get_speech_timestamps(
-            audio, VadOptions(min_speech_duration_ms=400, min_silence_duration_ms=400)
-        )
+        ts = get_speech_timestamps(audio, VadOptions(min_speech_duration_ms=400, min_silence_duration_ms=400))
     except Exception:
         ts = []
 
@@ -397,9 +395,7 @@ def _encode_wav_with_timeline(
         "64k",
         str(out_opus),
     ]
-    proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     silence_1s = b"\x00" * (PCM_RATE * 2)
     try:
         assert proc.stdin is not None
@@ -584,7 +580,6 @@ def mix_speaker_tracks(session_dir: Path, user_ids: list[int | str], timeout: fl
     return None
 
 
-
 def read_raw_pcm_slice(path: Path, frame_offset: int, frame_count: int) -> np.ndarray:
     """Read a bounded PCM slice from a master wav that is still being written.
 
@@ -657,9 +652,19 @@ def probe_recording_duration(session_dir: Path) -> float:
         mixed = session_dir / "mixed.opus"
         if mixed.is_file() and shutil.which("ffprobe"):
             res = _sub.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                 "-of", "default=noprint_wrappers=1:nokey=1", str(mixed)],
-                stdout=_sub.PIPE, stderr=_sub.DEVNULL, timeout=15,
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(mixed),
+                ],
+                stdout=_sub.PIPE,
+                stderr=_sub.DEVNULL,
+                timeout=15,
             )
             if res.returncode == 0 and res.stdout.strip():
                 return float(res.stdout.strip())

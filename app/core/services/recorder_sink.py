@@ -294,9 +294,11 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
             last_t = self._last_time.get(uid, now)
             in_chunk = self._in_chunk.get(uid, False)
             chunk_age = now - self._chunk_start_time.get(uid, now)
-            should_split = (now - last_t) > self._gap_threshold or (
-                chunk_age >= self._max_chunk_s and (now - last_t) > 0.12
-            ) or chunk_age >= (self._max_chunk_s + 3.0)
+            should_split = (
+                (now - last_t) > self._gap_threshold
+                or (chunk_age >= self._max_chunk_s and (now - last_t) > 0.12)
+                or chunk_age >= (self._max_chunk_s + 3.0)
+            )
             if in_chunk and should_split:
                 start_t = self._chunk_start_time.get(uid, last_t)
                 start_f = self._chunk_start_frame.get(uid, 0)

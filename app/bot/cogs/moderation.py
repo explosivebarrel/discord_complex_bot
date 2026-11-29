@@ -257,9 +257,7 @@ class ModerationCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         rows = await self.bot.db.list_warnings(interaction.guild_id, user_id=member.id, limit=25)
         if not rows:
-            await interaction.followup.send(
-                f"**{member.display_name}** has no warnings.", ephemeral=True
-            )
+            await interaction.followup.send(f"**{member.display_name}** has no warnings.", ephemeral=True)
             return
         lines = [f"• {row['created_at'][:10]} — {row['reason']} (by {row['issuer_name']})" for row in rows]
         await interaction.followup.send(

@@ -166,9 +166,7 @@ class RecordingsRepoMixin(BaseRepoMixin):
                 )
             )
         async with self.session_factory() as session:
-            total = await session.execute(
-                select(func.count()).select_from(VoiceRecording).where(*conds)
-            )
+            total = await session.execute(select(func.count()).select_from(VoiceRecording).where(*conds))
             total_count = int(total.scalar() or 0)
             rows = await session.execute(
                 select(VoiceRecording)
@@ -230,12 +228,16 @@ class RecordingsRepoMixin(BaseRepoMixin):
     async def get_stale_recordings(self) -> list[dict[str, Any]]:
         async with self.session_factory() as session:
             rows = (
-                await session.execute(
-                    select(VoiceRecording).where(
-                        VoiceRecording.status.in_(("recording", "queued", "transcribing"))
+                (
+                    await session.execute(
+                        select(VoiceRecording).where(
+                            VoiceRecording.status.in_(("recording", "queued", "transcribing"))
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             return [self._recording_dict(r) for r in rows]
 
     async def fail_stale_recordings(self) -> int:

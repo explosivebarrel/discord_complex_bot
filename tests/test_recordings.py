@@ -663,7 +663,7 @@ async def test_recording_audio_rejects_path_traversal(recordings_api, db, config
 def test_clean_token_strips_control_characters_and_quotes() -> None:
     from app.core.config import _clean_token
 
-    dirty = "  \"MTU3MDA1NDAw.GejQ2K\r\n\t\x00\x1b\"  "
+    dirty = '  "MTU3MDA1NDAw.GejQ2K\r\n\t\x00\x1b"  '
     cleaned = _clean_token(dirty)
     assert cleaned == "MTU3MDA1NDAw.GejQ2K"
     assert "\r" not in cleaned
@@ -795,6 +795,3 @@ async def test_retranscribe_range_api_and_service(recordings_api, db, config, tm
     assert (rec_dir / "transcript.json").is_file()
     assert (rec_dir / "transcript.txt").is_file()
     assert "range recognized text" in (rec_dir / "transcript.txt").read_text(encoding="utf-8")
-
-
-

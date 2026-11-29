@@ -3,7 +3,7 @@
  * large feature blocks, ZZ for daily fixes. The current version is the
  * last entry of CHANGELOG; bump it with every release commit.
  */
-export const BOT_VERSION = "v3.09.00";
+export const BOT_VERSION = "v3.09.01";
 
 export interface ChangelogBlock {
   version: string;
@@ -16,6 +16,19 @@ export interface ChangelogBlock {
 }
 
 export const CHANGELOG: ChangelogBlock[] = [
+  {
+    version: "v3.09.01",
+    commit: "pending",
+    date: "2026-11-29",
+    title: "Multi-speaker sync, reactive waveform backdrop, responsive dock & WebSocket reliability",
+    points: [
+      "Timeline-synchronized Opus compression & mixing: live speaker WAVs stay compact on disk while post-stop Opus encoding and multi-speaker mixing insert exact silence offsets via ffmpeg adelay",
+      "Recorder visuals: participant graph spawns centered on the canvas, co-speech edges and speaking glow use string snowflake IDs, and a layered gradient waveform backdrop reacts in real time to voice RMS levels",
+      "Mobile RecorderDock layout: adaptive sizing and compact controls prevent button squishing on narrow phone screens",
+      "Faster live drafts & reliable WebSocket: 1.2s draft polling with hallucination filtering, socketOpen-gated draft subscription, proxy-safe Origin/Host checks, and OAuth/fetch_member fallback for guild WS auth",
+      "Waveform & DB fixes: per-speaker dynamic peaks, accurate zoom scope resampling, 64-bit snowflake precision, automatic SQLite migration for duration_s/words, and security/concurrency audit fixes",
+    ],
+  },
   {
     version: "v3.09.00",
     commit: "ff0ae3c",

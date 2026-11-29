@@ -340,9 +340,7 @@ class RecorderService:
             logger.exception("Recording voice client disconnect failed")
         await asyncio.to_thread(sink.cleanup)  # closes the wav files
         users = (
-            sink.snapshot_users()
-            if hasattr(sink, "snapshot_users")
-            else dict(getattr(sink, "_users", {}))
+            sink.snapshot_users() if hasattr(sink, "snapshot_users") else dict(getattr(sink, "_users", {}))
         )
         session.speaker_files = {
             uid: Path(self.config.recordings_dir) / str(guild_id) / str(session.recording_id) / f"{uid}.wav"
@@ -679,9 +677,7 @@ class RecorderService:
             "channel_id": str(session.channel_id),
             "channel_name": channel.name if channel is not None else "",
             "started_by": str(session.started_by),
-            "started_at": (
-                time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(session.started_at_wall)) + "Z"
-            ),
+            "started_at": (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(session.started_at_wall)) + "Z"),
             "elapsed_s": round(time.time() - session.started_at_wall, 2),
             "prompt": session.prompt,
             "language": session.language,
@@ -722,11 +718,7 @@ class RecorderService:
                 else:
                     last_packet_at = dict(getattr(sink, "_last_packet_at", {}))
                     users_map = dict(getattr(sink, "_users", {}))
-                active = {
-                    uid
-                    for uid, t in last_packet_at.items()
-                    if now - t < 0.45 and uid > 0
-                }
+                active = {uid for uid, t in last_packet_at.items() if now - t < 0.45 and uid > 0}
                 for uid in sorted(active | set(session.speaking)):
                     name = users_map.get(uid, f"user {uid}")
                     if uid in active and uid not in session.speaking:
@@ -1075,9 +1067,7 @@ class RecorderService:
 
             fixed = 0
             for row in rows:
-                session_dir = (
-                    Path(self.config.recordings_dir) / str(row["guild_id"]) / str(row["id"])
-                )
+                session_dir = Path(self.config.recordings_dir) / str(row["guild_id"]) / str(row["id"])
                 duration = round(await asyncio.to_thread(probe_recording_duration, session_dir), 2)
                 if duration > 0:
                     await self.db.update_recording_duration(row["id"], duration)
@@ -1103,9 +1093,7 @@ class RecorderService:
                 has_audio = False
                 audio_files: list[Path] = []
                 if session_dir.is_dir():
-                    audio_files = [
-                        f for f in session_dir.glob("*.wav") if f.stat().st_size > 44
-                    ] + [
+                    audio_files = [f for f in session_dir.glob("*.wav") if f.stat().st_size > 44] + [
                         f for f in session_dir.glob("*.opus") if f.stat().st_size > 100
                     ]
                     has_audio = len(audio_files) > 0

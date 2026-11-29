@@ -350,8 +350,14 @@ class PlaylistRepoMixin(BaseRepoMixin):
             return
         async with self.session_factory() as session:
             existing_rows = (
-                await session.execute(select(TrackArtwork).where(TrackArtwork.key.in_(list(deduped.keys()))))
-            ).scalars().all()
+                (
+                    await session.execute(
+                        select(TrackArtwork).where(TrackArtwork.key.in_(list(deduped.keys())))
+                    )
+                )
+                .scalars()
+                .all()
+            )
             existing = {r.key: r for r in existing_rows}
             for key, artwork in deduped.items():
                 row = existing.get(key)

@@ -316,15 +316,17 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
         if "localhost" in base_url or "127.0.0.1" in base_url:
             allowed.add("http://localhost:5173")
         req_host = (
-            websocket.headers.get("x-forwarded-host") or websocket.headers.get("host") or ""
-        ).split(",")[0].strip().lower()
+            (websocket.headers.get("x-forwarded-host") or websocket.headers.get("host") or "")
+            .split(",")[0]
+            .strip()
+            .lower()
+        )
         parsed_origin = urlparse(origin)
         origin_host = parsed_origin.netloc.lower()
         origin_hostname = (parsed_origin.hostname or "").lower()
         req_hostname = req_host.split(":")[0]
-        if (
-            origin.rstrip("/") not in allowed
-            and (not req_host or (origin_host != req_host and origin_hostname != req_hostname))
+        if origin.rstrip("/") not in allowed and (
+            not req_host or (origin_host != req_host and origin_hostname != req_hostname)
         ):
             logger.warning(
                 "player_ws rejected: origin=%r not allowed (req_host=%r, base_url=%r)",
@@ -380,9 +382,7 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
     try:
         await websocket.send_json({"type": "state", "state": await music.get_state(guild_id)})
         if recorder is not None:
-            await websocket.send_json(
-                {"type": "recording_state", "state": recorder.active_payload(guild_id)}
-            )
+            await websocket.send_json({"type": "recording_state", "state": recorder.active_payload(guild_id)})
         while True:
             raw = await websocket.receive_text()
             # Draft-transcription opt-in: the Recorder page toggles this on

@@ -77,8 +77,7 @@ class Database(
                 if seg_cols and "words" not in seg_cols:
                     sync_conn.execute(
                         text(
-                            "ALTER TABLE voice_recording_segments "
-                            "ADD COLUMN words TEXT NOT NULL DEFAULT '[]'"
+                            "ALTER TABLE voice_recording_segments ADD COLUMN words TEXT NOT NULL DEFAULT '[]'"
                         )
                     )
 

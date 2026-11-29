@@ -516,4 +516,3 @@ async def test_extension_userscript_endpoint(api) -> None:
     assert "VK: direct" in res.text
     assert "VK: resolver" in res.text
     assert "VK: добавление в очередь без запуска плеера на странице" in res.text
-

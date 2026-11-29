@@ -241,12 +241,14 @@ async def recording_details(
             avatar_url = bot.user.display_avatar.url if getattr(bot.user, "display_avatar", None) else None
             is_bot = True
 
-        resolved.append({
-            "user_id": str(uid),
-            "username": display_name,
-            "avatar_url": avatar_url,
-            "is_bot": is_bot,
-        })
+        resolved.append(
+            {
+                "user_id": str(uid),
+                "username": display_name,
+                "avatar_url": avatar_url,
+                "is_bot": is_bot,
+            }
+        )
     recording["speakers"] = resolved
     recording["has_mixed_audio"] = (directory / "mixed.opus").is_file() or (directory / "mixed.wav").is_file()
     return recording

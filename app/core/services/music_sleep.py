@@ -44,6 +44,7 @@ class MusicSleepMixin:
         volume = self.sleep_volume.pop(guild_id, None)
         player = self.get_player(guild_id)
         if volume is not None and player is not None:
+
             async def _restore_vol() -> None:
                 try:
                     await player.set_volume(volume)
