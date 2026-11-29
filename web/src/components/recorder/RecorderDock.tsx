@@ -302,9 +302,11 @@ export function RecorderDockSlot({
             position: "relative",
             zIndex: 2,
             display: "flex",
+            flexWrap: { xs: "wrap", sm: "nowrap" },
             alignItems: "center",
-            gap: { xs: 1.5, md: 2.5 },
-            minHeight: 56,
+            gap: { xs: 1, sm: 1.5, md: 2.5 },
+            minHeight: { xs: 48, md: 56 },
+            minWidth: 0,
           }}
         >
           {/* Left FAB: Single Start / Stop toggle, never disabled, styled identically to PlayerDock FAB */}
@@ -318,8 +320,8 @@ export function RecorderDockSlot({
               sx={(t) => {
                 const recBg = t.palette.error.main;
                 return {
-                  width: 56,
-                  height: 56,
+                  width: { xs: 48, md: 56 },
+                  height: { xs: 48, md: 56 },
                   borderRadius: "999px",
                   flexShrink: 0,
                   position: "relative",
@@ -409,13 +411,14 @@ export function RecorderDockSlot({
           {/* Live timer display */}
           <Typography
             sx={{
-              ml: { xs: 1.5, md: 2 },
+              ml: { xs: 0.25, md: 1 },
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-              fontSize: { xs: 20, md: 26 },
+              fontSize: { xs: 15, sm: 20, md: 26 },
               fontWeight: 600,
-              letterSpacing: "0.04em",
+              letterSpacing: { xs: "0.02em", md: "0.04em" },
               fontVariantNumeric: "tabular-nums",
               whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
             {timer}
@@ -455,7 +458,7 @@ export function RecorderDockSlot({
             </Box>
           )}
 
-          <Box sx={{ flex: 1 }} />
+          <Box sx={{ flex: { xs: recording ? 1 : 0, sm: 1 }, minWidth: 0 }} />
 
           {/* Voice channel picker (dropdown) */}
           {!recording && channels.length > 0 && (
@@ -464,7 +467,14 @@ export function RecorderDockSlot({
               size="small"
               value={picked || myChannel?.channel_id || channels[0]?.id || ""}
               onChange={(e) => setPicked(e.target.value)}
-              sx={{ minWidth: { xs: 140, sm: 190 } }}
+              sx={{
+                minWidth: 0,
+                flex: { xs: "1 1 110px", sm: "0 1 190px" },
+                maxWidth: { xs: "100%", sm: 220 },
+                "& select": {
+                  textOverflow: "ellipsis",
+                },
+              }}
               slotProps={{
                 select: { native: true } as never,
                 input: { startAdornment: null },
