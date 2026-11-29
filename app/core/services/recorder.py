@@ -703,17 +703,15 @@ class RecorderService:
             logger.exception("Recording state broadcast failed")
 
     async def _speaking_loop(self, session: RecordingSession) -> None:
-        """Diff the packet-activity speaking set every 0.4s and broadcast
-        changes; every ~4s also push the full recording state (disk size,
-        participants) so the panel never needs to poll /active. The sink
-        tracks per-uid packet times — no dependence on library events or
-        the member cache."""
+        """Diff the packet-activity speaking set every 0.2s and broadcast
+        changes + live voice level; every ~4s also push the full recording state."""
         tick = 0
+        last_level = 0.0
         while True:
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.2)
             tick += 1
             try:
-                if tick % 10 == 0:
+                if tick % 20 == 0:
                     await self._broadcast_recording_state(session.guild_id)
                 now = time.monotonic()
                 sink = session.sink
@@ -737,6 +735,15 @@ class RecorderService:
                     elif uid not in active and uid in session.speaking:
                         session.speaking.discard(uid)
                         await self._broadcast_speaking(session.guild_id, uid, name, False)
+                level = sink.snapshot_level() if hasattr(sink, "snapshot_level") else (0.5 if active else 0.0)
+                if self.hub is not None and (
+                    abs(level - last_level) >= 0.05 or (level == 0.0 and last_level > 0.0)
+                ):
+                    last_level = level
+                    await self.hub.broadcast(
+                        {"type": "recording_level", "level": round(level, 3)},
+                        guild_id=session.guild_id,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception:

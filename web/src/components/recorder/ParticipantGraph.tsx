@@ -79,10 +79,13 @@ function buildPlanarTopology(ids: string[], radius: number): PlanarEdge[] {
 export function ParticipantGraph({
   active,
   speaking,
+  audioLevel = 0,
 }: {
   active: RecordingActive;
   /** Current speaking user ids (kept by the parent from WS events). */
   speaking: Set<string>;
+  /** Real-time voice RMS level 0..1 from the active call. */
+  audioLevel?: number;
   size?: number;
 }) {
   const theme = useTheme();
@@ -96,6 +99,8 @@ export function ParticipantGraph({
   const dragRef = useRef<DragState | null>(null);
   const speakingRef = useRef(speaking);
   speakingRef.current = speaking;
+  const audioLevelRef = useRef(audioLevel);
+  audioLevelRef.current = audioLevel;
   const [bounds, setBounds] = useState<{ width: number; height: number } | null>(null);
   const prevBoundsRef = useRef<{ width: number; height: number } | null>(null);
   const waveAmpRef = useRef(0.25);
@@ -212,8 +217,9 @@ export function ParticipantGraph({
       ctx.clearRect(0, 0, w, h);
 
       const isAnySpeaking = speakingRef.current.size > 0;
-      const targetAmp = isAnySpeaking ? Math.min(1.0, 0.55 + speakingRef.current.size * 0.18) : 0.22;
-      waveAmpRef.current += (targetAmp - waveAmpRef.current) * Math.min(1, dt * 4.5);
+      const lvl = audioLevelRef.current;
+      const targetAmp = lvl > 0.01 ? 0.25 + lvl * 1.15 : isAnySpeaking ? 0.55 : 0.16;
+      waveAmpRef.current += (targetAmp - waveAmpRef.current) * Math.min(1, dt * 10);
 
       const t = nowMs * 0.0012;
       const midY = h * 0.52;

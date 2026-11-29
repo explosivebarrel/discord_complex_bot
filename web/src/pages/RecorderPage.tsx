@@ -50,7 +50,7 @@ import { FilterList, RadioButtonChecked } from "@mui/icons-material";
 import { useAuth } from "../useAuth";
 import { useFeedback } from "../components/Feedback";
 import { AppShell } from "../components/AppShell";
-import { useRecorderEvents, sendRecorderCommand } from "../usePlayerSocket";
+import { useRecorderEvents, useSocketOpen, sendRecorderCommand } from "../usePlayerSocket";
 import { api } from "../api";
 import type { DraftSegment, RecordingActive, VoiceRecordingInfo } from "../api";
 
@@ -72,15 +72,17 @@ function timeLabel(iso: string): string {
 function RecordTab({
   active,
   speaking,
+  audioLevel,
 }: {
   guildId: string;
   active: RecordingActive | null;
   speaking: Set<string>;
+  audioLevel: number;
 }) {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, height: "100%" }}>
       {active ? (
-        <ParticipantGraph active={active} speaking={speaking} />
+        <ParticipantGraph active={active} speaking={speaking} audioLevel={audioLevel} />
       ) : (
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, p: 3 }}>
           <Card sx={{ maxWidth: 480, width: "100%" }}>
@@ -474,9 +476,11 @@ export function RecorderPage() {
   // draft sidebar and the dock timer.
   const { data: active } = useRecordingActive(gid);
   const [speaking, setSpeaking] = useState<Set<string>>(new Set());
+  const [audioLevel, setAudioLevel] = useState(0);
   const [drafts, setDrafts] = useState<DraftSegment[]>([]);
   const draftSeqRef = useRef(0);
   const [liveTranscript, setLiveTranscript] = useState(false);
+  const socketOpen = useSocketOpen(gid);
 
   const onRecorderEvent = useCallback(
     (e: import("../usePlayerSocket").RecorderEvent) => {
@@ -487,6 +491,8 @@ export function RecorderPage() {
           else next.delete(String(e.user_id));
           return next;
         });
+      } else if (e.type === "recording_level") {
+        setAudioLevel(e.level);
       } else if (e.type === "recording_draft") {
         setDrafts((prev) => {
           const seen = new Set(prev.map((d) => d.seq));
@@ -499,6 +505,7 @@ export function RecorderPage() {
         qc.invalidateQueries({ queryKey: ["recordings", gid] });
         if (e.state === null) {
           setSpeaking(new Set());
+          setAudioLevel(0);
         } else if (Array.isArray(e.state.speaking)) {
           setSpeaking(new Set(e.state.speaking.map(String)));
         }
@@ -537,13 +544,14 @@ export function RecorderPage() {
     };
   }, [liveTranscript, activeId, gid]);
 
-  // Per-viewer opt-in for the server-side draft pipeline.
+  // Per-viewer opt-in for the server-side draft pipeline (re-send when socket opens).
   useEffect(() => {
+    if (!socketOpen) return;
     sendRecorderCommand(gid, { type: "recording_draft_subscribe", on: liveTranscript });
     return () => {
       sendRecorderCommand(gid, { type: "recording_draft_subscribe", on: false });
     };
-  }, [gid, liveTranscript]);
+  }, [gid, liveTranscript, socketOpen]);
 
   // Reset local drafts when the recording changes.
   useEffect(() => {
@@ -643,7 +651,7 @@ export function RecorderPage() {
       scroll={false}
     >
       {tab === "record" ? (
-        <RecordTab guildId={gid} active={active ?? null} speaking={speaking} />
+        <RecordTab guildId={gid} active={active ?? null} speaking={speaking} audioLevel={audioLevel} />
       ) : (
         <RecordingsTab guildId={gid} filters={filters} onFiltersChange={setFilters} />
       )}

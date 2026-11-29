@@ -159,6 +159,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         # Monotonic timestamp of the last decoded packet per uid — the
         # speaking-indicator source of truth (0.4s activity window).
         self._last_packet_at: dict[int, float] = {}
+        self._last_level: dict[int, float] = {}
         self._chunks_meta: list[dict[str, Any]] = []
         self._timeline: dict[int, list[list[Any]]] = {}
 
@@ -179,6 +180,17 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
     def snapshot_speaking(self) -> tuple[dict[int, float], dict[int, str]]:
         with self._lock:
             return dict(self._last_packet_at), dict(self._users)
+
+    def snapshot_level(self, max_age_s: float = 0.45) -> float:
+        now = time.monotonic()
+        with self._lock:
+            best = 0.0
+            for uid, t in self._last_packet_at.items():
+                if uid > 0 and (now - t) < max_age_s:
+                    lvl = self._last_level.get(uid, 0.0)
+                    if lvl > best:
+                        best = lvl
+            return best
 
     def snapshot_chunks(self) -> tuple[list[dict[str, Any]], dict[int, str]]:
         with self._lock:
@@ -321,6 +333,10 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                     tl[-1][2] += frames_count
 
                 self._files[uid].writeframes(pcm_mono)
+                samples = np.frombuffer(pcm_mono, dtype=np.int16)
+                if len(samples) > 0:
+                    rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                    self._last_level[uid] = min(1.0, rms / 6000.0)
                 self._frame_count[uid] = cur_f + frames_count
                 self._frames += frames_count
                 self._last_time[uid] = now

@@ -314,7 +314,11 @@ async def player_ws(websocket: WebSocket, guild_id: int) -> None:
         allowed = {base_url}
         if "localhost" in base_url or "127.0.0.1" in base_url:
             allowed.add("http://localhost:5173")
-        if origin.rstrip("/") not in allowed:
+        req_host = (
+            websocket.headers.get("x-forwarded-host") or websocket.headers.get("host") or ""
+        ).split(",")[0].strip().lower()
+        origin_host = urlparse(origin).netloc.lower()
+        if origin.rstrip("/") not in allowed and (not req_host or origin_host != req_host):
             await websocket.close(code=4403)
             return
     token = websocket.cookies.get(SESSION_COOKIE)

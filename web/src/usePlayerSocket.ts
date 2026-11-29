@@ -7,6 +7,7 @@ import { addNotification, loadRecentNotifications } from "./useNotifications";
 export type RecorderEvent =
   | { type: "recording_state"; state: RecordingActive | null }
   | { type: "recording_speaking"; user_id: string; username: string; speaking: boolean }
+  | { type: "recording_level"; level: number }
   | { type: "recording_draft"; recording_id: number; segments: import("./api").DraftSegment[] };
 
 interface SocketEntry {
@@ -75,6 +76,7 @@ function connect(gid: string) {
       } else if (
         msg.type === "recording_state" ||
         msg.type === "recording_speaking" ||
+        msg.type === "recording_level" ||
         msg.type === "recording_draft"
       ) {
         if (msg.type === "recording_state") {
