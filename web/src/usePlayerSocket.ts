@@ -52,11 +52,16 @@ function connect(gid: string) {
   const ws = new WebSocket(`${proto}://${location.host}/api/guilds/${gid}/player/ws`);
   entry.ws = ws;
   ws.onopen = () => {
+    if (entry.ws !== ws) {
+      ws.close();
+      return;
+    }
     entry.open = true;
     entry.retries = 0;
     notify(entry);
   };
   ws.onmessage = (event) => {
+    if (entry.ws !== ws) return;
     try {
       const msg = JSON.parse(event.data) as
         | { type: "state"; state: PlayerState }
@@ -90,6 +95,8 @@ function connect(gid: string) {
     }
   };
   ws.onclose = (ev) => {
+    // Ignore stale close events from a socket already replaced or released.
+    if (entry.ws !== ws) return;
     entry.ws = null;
     entry.open = false;
     notify(entry);
@@ -105,7 +112,10 @@ function connect(gid: string) {
       connect(gid);
     }, delay);
   };
-  ws.onerror = () => ws.close();
+  ws.onerror = () => {
+    if (entry.ws !== ws) return;
+    ws.close();
+  };
 }
 
 function retain(gid: string) {
@@ -126,6 +136,10 @@ function release(gid: string) {
     if (entry.ws) {
       const ws = entry.ws;
       entry.ws = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       ws.close();
     }
     entry.open = false;
