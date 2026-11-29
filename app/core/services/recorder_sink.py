@@ -132,7 +132,8 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         session_dir: Path,
         dump_dave: bool = False,
         record_bots: bool = False,
-        gap_threshold: float = 1.8,
+        gap_threshold: float = 1.0,
+        max_chunk_s: float = 7.0,
     ) -> None:
         if voice_recv is not None:
             super().__init__()
@@ -141,6 +142,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         self._dump_dave = dump_dave
         self._record_bots = record_bots
         self._gap_threshold = gap_threshold
+        self._max_chunk_s = max_chunk_s
 
         self._t0 = time.monotonic()
         self._frames = 0
@@ -279,7 +281,11 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
 
             last_t = self._last_time.get(uid, now)
             in_chunk = self._in_chunk.get(uid, False)
-            if in_chunk and (now - last_t) > self._gap_threshold:
+            chunk_age = now - self._chunk_start_time.get(uid, now)
+            should_split = (now - last_t) > self._gap_threshold or (
+                chunk_age >= self._max_chunk_s and (now - last_t) > 0.12
+            ) or chunk_age >= (self._max_chunk_s + 3.0)
+            if in_chunk and should_split:
                 start_t = self._chunk_start_time.get(uid, last_t)
                 start_f = self._chunk_start_frame.get(uid, 0)
                 cur_f = self._frame_count.get(uid, 0)

@@ -116,7 +116,7 @@ export function ParticipantGraph({
     return () => ro.disconnect();
   }, []);
 
-  const ids = useMemo(() => participants.map((p) => p.user_id), [participants]);
+  const ids = useMemo(() => participants.map((p) => String(p.user_id)), [participants]);
   const idsKey = ids.join(",");
 
   const radius = useMemo(() => {
@@ -136,11 +136,12 @@ export function ParticipantGraph({
     const n = Math.max(participants.length, 1);
 
     participants.forEach((p, idx) => {
-      const existing = pos.get(p.user_id);
+      const uid = String(p.user_id);
+      const existing = pos.get(uid);
       if (!existing) {
         const angle = (idx / n) * Math.PI * 2 - Math.PI / 2;
         const initR = n === 1 ? 0 : radius;
-        pos.set(p.user_id, {
+        pos.set(uid, {
           x: cx + initR * Math.cos(angle),
           y: cy + initR * Math.sin(angle),
           vx: 0,
@@ -150,18 +151,19 @@ export function ParticipantGraph({
     });
 
     for (const uid of [...pos.keys()]) {
-      if (!participants.some((p) => p.user_id === uid)) pos.delete(uid);
+      if (!participants.some((p) => String(p.user_id) === uid)) pos.delete(uid);
     }
   }, [idsKey, participants, bounds.width, bounds.height, radius]);
 
   // Co-speech springs: strengthen edges when speakers are active
   useEffect(() => {
-    const activeSpeakers = [...speaking];
+    const activeSpeakers = [...speaking].map(String);
     if (activeSpeakers.length >= 1 && participants.length >= 2) {
       for (const speakerId of activeSpeakers) {
         for (const p of participants) {
-          if (p.user_id !== speakerId) {
-            const key = pairKey(speakerId, p.user_id);
+          const pid = String(p.user_id);
+          if (pid !== speakerId) {
+            const key = pairKey(speakerId, pid);
             edgesRef.current.set(key, Math.min((edgesRef.current.get(key) ?? 0) + 1.5, 12));
           }
         }
@@ -416,7 +418,8 @@ export function ParticipantGraph({
           <line
             key={e.key}
             ref={(el) => {
-              lineRefs.current.set(e.key, el);
+              if (el) lineRefs.current.set(e.key, el);
+              else lineRefs.current.delete(e.key);
             }}
             stroke={alpha(theme.palette.text.primary, 0.45)}
             strokeWidth={2}
@@ -425,17 +428,20 @@ export function ParticipantGraph({
           />
         ))}
       </svg>
-      {participants.map((p) => (
-        <Box
-          key={p.user_id}
-          ref={(el: HTMLDivElement | null) => {
-            nodeRefs.current.set(p.user_id, el);
-          }}
-          onPointerDown={onNodePointerDown(p.user_id)}
-          onPointerMove={onNodePointerMove(p.user_id)}
-          onPointerUp={onNodePointerUp}
-          onPointerCancel={onNodePointerUp}
-          onDragStart={(e) => e.preventDefault()}
+      {participants.map((p) => {
+        const uid = String(p.user_id);
+        return (
+          <Box
+            key={uid}
+            ref={(el: HTMLDivElement | null) => {
+              if (el) nodeRefs.current.set(uid, el);
+              else nodeRefs.current.delete(uid);
+            }}
+            onPointerDown={onNodePointerDown(uid)}
+            onPointerMove={onNodePointerMove(uid)}
+            onPointerUp={onNodePointerUp}
+            onPointerCancel={onNodePointerUp}
+            onDragStart={(e) => e.preventDefault()}
           sx={{
             position: "absolute",
             top: 0,
@@ -472,7 +478,8 @@ export function ParticipantGraph({
             </Avatar>
           </Tooltip>
         </Box>
-      ))}
+        );
+      })}
     </Box>
   );
 }

@@ -499,6 +499,8 @@ export function RecorderPage() {
         qc.invalidateQueries({ queryKey: ["recordings", gid] });
         if (e.state === null) {
           setSpeaking(new Set());
+        } else if (Array.isArray(e.state.speaking)) {
+          setSpeaking(new Set(e.state.speaking.map(String)));
         }
       }
     },

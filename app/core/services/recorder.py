@@ -646,7 +646,7 @@ class RecorderService:
         entries: dict[int, dict[str, Any]] = {}
         for member in getattr(channel, "members", []) or []:
             entries[member.id] = {
-                "user_id": member.id,
+                "user_id": str(member.id),
                 "username": member.display_name,
                 "avatar_url": member.display_avatar.url,
                 "speaking": member.id in session.speaking,
@@ -660,7 +660,7 @@ class RecorderService:
         for uid, name in users.items():
             if uid not in entries:
                 entries[uid] = {
-                    "user_id": uid,
+                    "user_id": str(uid),
                     "username": name,
                     "avatar_url": None,
                     "speaking": uid in session.speaking,
@@ -675,10 +675,10 @@ class RecorderService:
         channel = self.bot.get_channel(session.channel_id) if self.bot else None
         return {
             "recording_id": session.recording_id,
-            "guild_id": session.guild_id,
-            "channel_id": session.channel_id,
+            "guild_id": str(session.guild_id),
+            "channel_id": str(session.channel_id),
             "channel_name": channel.name if channel is not None else "",
-            "started_by": session.started_by,
+            "started_by": str(session.started_by),
             "started_at": (
                 time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(session.started_at_wall)) + "Z"
             ),
@@ -686,7 +686,7 @@ class RecorderService:
             "prompt": session.prompt,
             "language": session.language,
             "participants": self._participant_entries(session),
-            "speaking": sorted(session.speaking),
+            "speaking": [str(uid) for uid in sorted(session.speaking)],
             "draft_seq": session.draft_seq,
             "size_bytes": self._session_size_bytes(session),
         }
@@ -749,11 +749,10 @@ class RecorderService:
             await self.hub.broadcast(
                 {
                     "type": "recording_speaking",
-                    "user_id": user_id,
+                    "user_id": str(user_id),
                     "username": username,
                     "speaking": speaking,
                 },
-
                 guild_id=guild_id,
             )
         except Exception:
@@ -820,7 +819,7 @@ class RecorderService:
 
         processed = session.draft_chunk_cursor
         while True:
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.4)
             sink = session.sink
             if sink is not None and hasattr(sink, "snapshot_chunks"):
                 meta, _ = sink.snapshot_chunks()
@@ -839,9 +838,9 @@ class RecorderService:
             new_chunks = meta[processed:]
             if not new_chunks:
                 continue
-            # Real-time guarantee: cap to the latest 2 chunks so we never lag behind live speech
-            if len(new_chunks) > 2:
-                new_chunks = new_chunks[-2:]
+            # Real-time guarantee: cap to the latest 4 chunks so we never lag behind live speech
+            if len(new_chunks) > 4:
+                new_chunks = new_chunks[-4:]
             processed = len(meta)
             session.draft_chunk_cursor = processed
             model = await self._get_live_model()
@@ -855,13 +854,18 @@ class RecorderService:
                 audio = await asyncio.to_thread(
                     read_raw_pcm_slice, path, chunk.get("frame_offset", 0), chunk.get("frame_count", 0)
                 )
-                if len(audio) < WHISPER_RATE // 2:
+                if len(audio) < WHISPER_RATE // 3:
                     continue
-                target_lang = session.language or None
-                if target_lang in ("", "auto"):
-                    target_lang = None
+                target_lang = session.language or ""
+                if target_lang == "auto":
+                    target_lang = ""
                 raw_segs = await asyncio.to_thread(
-                    transcribe_audio_with_vad, model, audio, target_lang
+                    transcribe_audio_with_vad,
+                    model,
+                    audio,
+                    target_lang,
+                    session.prompt or "",
+                    False,
                 )
                 base = chunk.get("offset_start", 0.0)
                 segs = []
@@ -871,7 +875,7 @@ class RecorderService:
                     session.draft_seq += 1
                     seg = {
                         "seq": session.draft_seq,
-                        "user_id": chunk["user_id"],
+                        "user_id": str(chunk["user_id"]),
                         "username": chunk.get("username", ""),
                         "offset_s": round(base + start, 2),
                         "duration_s": round(dur, 2),

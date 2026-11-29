@@ -163,6 +163,7 @@ def transcribe_audio_with_vad(
     audio: np.ndarray,
     target_lang: str = "",
     initial_prompt: str = "",
+    word_timestamps: bool = True,
 ) -> list[tuple[float, float, str, list[dict]]]:
     """Transcribes an audio buffer using Whisper with multilingual VAD pause splitting."""
     if len(audio) < WHISPER_RATE // 4:
@@ -186,22 +187,35 @@ def transcribe_audio_with_vad(
             chunk,
             language=chosen_lang,
             vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=400, speech_pad_ms=150),
-            word_timestamps=True,
+            vad_parameters=dict(min_silence_duration_ms=300, speech_pad_ms=150),
+            word_timestamps=word_timestamps,
             condition_on_previous_text=False,
-            repetition_penalty=1.15,
+            repetition_penalty=1.2,
+            no_speech_threshold=0.55,
             initial_prompt=initial_prompt if initial_prompt else None,
         )
 
         out: list[tuple[float, float, str, list[dict]]] = []
         for seg in segs:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.55:
+                continue
+            if getattr(seg, "compression_ratio", 0.0) > 2.4:
                 continue
             txt = seg.text.strip()
             if not txt:
                 continue
             low = txt.lower()
-            if "субтитр" in low or "dimatext" in low:
+            if any(
+                h in low
+                for h in (
+                    "субтитр",
+                    "dimatext",
+                    "see you in the next video",
+                    "thanks for watching",
+                    "thank you for watching",
+                    "subscribe to my channel",
+                )
+            ):
                 continue
             dur = seg.end - seg.start
             words = [
