@@ -220,7 +220,8 @@ def test_speaker_sink_records_first_packet_offset(tmp_path: Path) -> None:
     assert sink._first_offset[2] >= sink._first_offset[1] + 0.04
 
 
-def test_speaker_sink_pads_silence_for_start_delay_and_pauses(tmp_path: Path) -> None:
+def test_speaker_sink_records_timeline_for_start_delay_and_pauses(tmp_path: Path) -> None:
+    import json
     import time
     import wave
 
@@ -233,10 +234,17 @@ def test_speaker_sink_pads_silence_for_start_delay_and_pauses(tmp_path: Path) ->
     sink.write(_fake_user(1), _fake_voice_data(pcm))
     sink.cleanup()
 
+    # Compact WAV stores only actual speech frames (no silence bloat)
     with wave.open(str(tmp_path / "1.wav"), "rb") as wf:
-        total_s = wf.getnframes() / wf.getframerate()
-    # 0.08s start delay + 0.02s frame + ~0.06s pause + 0.02s frame -> >= 0.14s
-    assert total_s >= 0.14
+        assert wf.getnframes() == 1920
+
+    # timeline.json preserves exact wall-clock offsets for each utterance
+    tl = json.loads((tmp_path / "timeline.json").read_text(encoding="utf-8"))
+    assert len(tl["1"]) == 2
+    assert tl["1"][0][0] >= 0.07
+    assert tl["1"][0][1] == 0 and tl["1"][0][2] == 960
+    assert tl["1"][1][0] >= tl["1"][0][0] + 0.07
+    assert tl["1"][1][1] == 960 and tl["1"][1][2] == 960
 
 
 # --- RecorderService guards ---
@@ -604,12 +612,12 @@ def test_speaker_sink_creates_chunks_on_speech_gaps(tmp_path: Path) -> None:
     sink.write(u1, _fake_voice_data(b"\x00\x00\x00\x00" * 30))
     sink.cleanup()
 
-    # Master file contains speech frames plus padded silence for the 0.15s gap
+    # Master file remains compact (only the 80 speech frames)
     with wave.open(str(tmp_path / "1.wav"), "rb") as wf:
         total_frames = wf.getnframes()
-        assert total_frames > 5000
+        assert total_frames == 80
 
-    # Chunks metadata has 2 chunks aligned to the padded master WAV
+    # Chunks metadata has 2 chunks pointing into the compact master WAV
     chunks_file = tmp_path / "chunks.json"
     assert chunks_file.is_file()
     meta = json.loads(chunks_file.read_text(encoding="utf-8"))

@@ -1348,14 +1348,14 @@ class RecorderService:
                 for seg in segments_out
             ]
             await self.db.add_recording_segments(session.recording_id, db_segments)
+            # Compress speaker WAVs to timeline-aligned Opus and generate mixed track before marking done
+            await asyncio.to_thread(compress_recording_audio, session_dir)
             await self.db.update_recording_status(session.recording_id, "done")
             # Prune temporary debug dumps to free disk space once transcription succeeded
             if session_dir.exists():
                 for bin_file in session_dir.glob("dave_*.bin"):
                     with contextlib.suppress(OSError):
                         bin_file.unlink(missing_ok=True)
-            # Compress speaker WAVs to Opus and generate mixed track
-            await asyncio.to_thread(compress_recording_audio, session_dir)
 
             await self.notify(
                 session.guild_id,

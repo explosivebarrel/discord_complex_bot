@@ -158,6 +158,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         # speaking-indicator source of truth (0.4s activity window).
         self._last_packet_at: dict[int, float] = {}
         self._chunks_meta: list[dict[str, Any]] = []
+        self._timeline: dict[int, list[list[Any]]] = {}
 
         # Master concatenated wave files per user (mono 48kHz s16le)
         self._files: dict[int, wave.Wave_write] = {}
@@ -300,31 +301,21 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                 self._chunk_idx[uid] = idx + 1
                 in_chunk = False
 
-            try:
-                # Pad initial offset and speech pauses with silence so every speaker's
-                # WAV stays locked to the shared call timeline (t0 = 0.000).
-                expected_t = self._frame_count.get(uid, 0) / PCM_RATE
-                gap_s = now - expected_t
-                if gap_s > 0.04:
-                    gap_frames = int(gap_s * PCM_RATE)
-                    if gap_frames > 0:
-                        wf = self._files[uid]
-                        remaining = gap_frames
-                        silence_1s = b"\x00" * (PCM_RATE * 2)
-                        while remaining > 0:
-                            step = min(remaining, PCM_RATE)
-                            wf.writeframes(silence_1s if step == PCM_RATE else b"\x00" * (step * 2))
-                            remaining -= step
-                        self._frame_count[uid] = self._frame_count.get(uid, 0) + gap_frames
-                        self._frames += gap_frames
+            if not in_chunk:
+                self._in_chunk[uid] = True
+                self._chunk_start_time[uid] = now
+                self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
 
-                if not in_chunk:
-                    self._in_chunk[uid] = True
-                    self._chunk_start_time[uid] = now
-                    self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
+            try:
+                cur_f = self._frame_count.get(uid, 0)
+                tl = self._timeline.setdefault(uid, [])
+                if not tl or (now - last_t) > 0.06:
+                    tl.append([round(now, 3), cur_f, frames_count])
+                else:
+                    tl[-1][2] += frames_count
 
                 self._files[uid].writeframes(pcm_mono)
-                self._frame_count[uid] = self._frame_count.get(uid, 0) + frames_count
+                self._frame_count[uid] = cur_f + frames_count
                 self._frames += frames_count
                 self._last_time[uid] = now
             except Exception:
@@ -367,6 +358,17 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                     )
                 except Exception:
                     logger.exception("Failed to write chunks.json")
+
+            if self._timeline:
+                try:
+                    tl_out = {str(uid): entries for uid, entries in self._timeline.items() if entries}
+                    if tl_out:
+                        (self._dir / "timeline.json").write_text(
+                            json.dumps(tl_out, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
+                except Exception:
+                    logger.exception("Failed to write timeline.json")
 
             for wf in self._files.values():
                 try:

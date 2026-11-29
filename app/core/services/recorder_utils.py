@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import shutil
 import subprocess
@@ -329,8 +331,112 @@ def detect_speech_language(audio: np.ndarray, model: Any, default: str = "ru") -
     return default
 
 
+def _load_speaker_timelines(session_dir: Path) -> dict[str, list[list[float | int]]]:
+    """Load per-speaker [offset_s, frame_offset, frame_count] intervals."""
+    tl_path = session_dir / "timeline.json"
+    if tl_path.is_file():
+        try:
+            data = json.loads(tl_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): v for k, v in data.items() if isinstance(v, list) and v}
+        except Exception:
+            pass
+    chunks_path = session_dir / "chunks.json"
+    if chunks_path.is_file():
+        try:
+            chunks = json.loads(chunks_path.read_text(encoding="utf-8"))
+            if isinstance(chunks, list):
+                by_uid: dict[str, list[list[float | int]]] = {}
+                for c in chunks:
+                    if "frame_offset" in c and "frame_count" in c and "offset_start" in c:
+                        uid = str(c["user_id"])
+                        by_uid.setdefault(uid, []).append(
+                            [float(c["offset_start"]), int(c["frame_offset"]), int(c["frame_count"])]
+                        )
+                return by_uid
+        except Exception:
+            pass
+    return {}
+
+
+def _encode_wav_with_timeline(
+    wav_path: Path,
+    out_opus: Path,
+    intervals: list[list[float | int]],
+    timeout: float,
+) -> bool:
+    """Stream PCM chunks from compact WAV into ffmpeg stdin, inserting silence gaps."""
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-f",
+        "s16le",
+        "-ar",
+        str(PCM_RATE),
+        "-ac",
+        "1",
+        "-i",
+        "-",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "64k",
+        str(out_opus),
+    ]
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    silence_1s = b"\x00" * (PCM_RATE * 2)
+    try:
+        assert proc.stdin is not None
+        written_frames = 0
+        with wave.open(str(wav_path), "rb") as wf:
+            total_frames = wf.getnframes()
+            for entry in intervals:
+                offset_s = float(entry[0])
+                f_off = int(entry[1])
+                f_cnt = int(entry[2])
+                if f_off >= total_frames or f_cnt <= 0:
+                    continue
+                f_cnt = min(f_cnt, total_frames - f_off)
+                target_frame = max(0, int(round(offset_s * PCM_RATE)))
+                if target_frame > written_frames:
+                    rem_sil = target_frame - written_frames
+                    while rem_sil > 0:
+                        step = min(rem_sil, PCM_RATE)
+                        proc.stdin.write(silence_1s if step == PCM_RATE else b"\x00" * (step * 2))
+                        rem_sil -= step
+                    written_frames = target_frame
+                wf.setpos(f_off)
+                rem = f_cnt
+                while rem > 0:
+                    step = min(rem, PCM_RATE)
+                    data = wf.readframes(step)
+                    if not data:
+                        break
+                    proc.stdin.write(data)
+                    actual_f = len(data) // 2
+                    written_frames += actual_f
+                    rem -= step
+        proc.stdin.close()
+        rc = proc.wait(timeout=timeout)
+        return rc == 0 and out_opus.is_file()
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        logger.error("FFmpeg timeline compression timed out after %ss for %s", timeout, wav_path.name)
+        out_opus.unlink(missing_ok=True)
+        return False
+    except Exception:
+        with contextlib.suppress(Exception):
+            proc.kill()
+            proc.wait()
+        out_opus.unlink(missing_ok=True)
+        raise
+
+
 def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[str, str]:
-    """Compresses speaker WAV files to Opus and creates a mixed call track.
+    """Compresses speaker WAV files to timeline-aligned Opus and creates a mixed call track.
 
     Uses ffmpeg when available. Returns a mapping of created opus files.
     """
@@ -342,8 +448,18 @@ def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[
         if not wavs:
             return {}
 
+        timelines = _load_speaker_timelines(session_dir)
+        speaker_opuses: list[Path] = []
         for w in wavs:
             out_opus = w.with_suffix(".opus")
+            tl = timelines.get(w.stem)
+            if tl:
+                ok = _encode_wav_with_timeline(w, out_opus, tl, timeout=timeout)
+                if ok:
+                    results[w.stem] = out_opus.name
+                    speaker_opuses.append(out_opus)
+                continue
+
             cmd = ["ffmpeg", "-y", "-i", str(w), "-c:a", "libopus", "-b:a", "64k", str(out_opus)]
             try:
                 res = subprocess.run(
@@ -351,19 +467,22 @@ def compress_recording_audio(session_dir: Path, timeout: float = 300.0) -> dict[
                 )
                 if res.returncode == 0 and out_opus.is_file():
                     results[w.stem] = out_opus.name
+                    speaker_opuses.append(out_opus)
             except subprocess.TimeoutExpired:
                 logger.error("FFmpeg compression timed out after %ss for %s", timeout, w.name)
                 out_opus.unlink(missing_ok=True)
 
+        # Mix from timeline-aligned Opus tracks so every speaker aligns at t0=0
+        mix_sources = speaker_opuses if len(speaker_opuses) == len(wavs) else wavs
         out_mix = session_dir / "mixed.opus"
         inputs: list[str] = []
-        for w in wavs:
-            inputs.extend(["-i", str(w)])
+        for src in mix_sources:
+            inputs.extend(["-i", str(src)])
 
-        if len(wavs) == 1:
-            cmd = ["ffmpeg", "-y", "-i", str(wavs[0]), "-c:a", "libopus", "-b:a", "96k", str(out_mix)]
+        if len(mix_sources) == 1:
+            cmd = ["ffmpeg", "-y", "-i", str(mix_sources[0]), "-c:a", "libopus", "-b:a", "96k", str(out_mix)]
         else:
-            filter_complex = f"amix=inputs={len(wavs)}:duration=longest:dropout_transition=2"
+            filter_complex = f"amix=inputs={len(mix_sources)}:duration=longest:dropout_transition=2"
             cmd = [
                 "ffmpeg",
                 "-y",
