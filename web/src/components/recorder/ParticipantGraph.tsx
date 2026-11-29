@@ -80,12 +80,15 @@ export function ParticipantGraph({
   active,
   speaking,
   audioLevel = 0,
+  audioBands,
 }: {
   active: RecordingActive;
   /** Current speaking user ids (kept by the parent from WS events). */
   speaking: Set<string>;
   /** Real-time voice RMS level 0..1 from the active call. */
   audioLevel?: number;
+  /** 4-band FFT spectrum [low, lowMid, highMid, high] in 0..1. */
+  audioBands?: [number, number, number, number];
   size?: number;
 }) {
   const theme = useTheme();
@@ -101,9 +104,13 @@ export function ParticipantGraph({
   speakingRef.current = speaking;
   const audioLevelRef = useRef(audioLevel);
   audioLevelRef.current = audioLevel;
+  const audioBandsRef = useRef<[number, number, number, number]>(
+    audioBands ?? [audioLevel, audioLevel, audioLevel, audioLevel],
+  );
+  audioBandsRef.current = audioBands ?? [audioLevel, audioLevel, audioLevel, audioLevel];
   const [bounds, setBounds] = useState<{ width: number; height: number } | null>(null);
   const prevBoundsRef = useRef<{ width: number; height: number } | null>(null);
-  const waveAmpRef = useRef(0.25);
+  const waveBandsRef = useRef<[number, number, number, number]>([0.16, 0.16, 0.16, 0.16]);
 
   // Measure container size synchronously before first paint so nodes spawn centered
   useLayoutEffect(() => {
@@ -218,23 +225,31 @@ export function ParticipantGraph({
 
       const isAnySpeaking = speakingRef.current.size > 0;
       const lvl = audioLevelRef.current;
-      const targetAmp = lvl > 0.01 ? 0.25 + lvl * 1.15 : isAnySpeaking ? 0.55 : 0.16;
-      waveAmpRef.current += (targetAmp - waveAmpRef.current) * Math.min(1, dt * 10);
+      const rawBands = audioBandsRef.current;
+      const smoothRate = Math.min(1, dt * 11);
+      for (let i = 0; i < 4; i++) {
+        const b = rawBands[i] > 0.01 ? rawBands[i] : lvl;
+        const target = b > 0.01 ? 0.20 + b * 1.25 : isAnySpeaking ? 0.45 : 0.14;
+        waveBandsRef.current[i] += (target - waveBandsRef.current[i]) * smoothRate;
+      }
 
       const t = nowMs * 0.0012;
       const midY = h * 0.52;
-      const baseH = Math.min(h * 0.28, 120) * waveAmpRef.current;
+      const maxH = Math.min(h * 0.28, 120);
       const primary = theme.palette.primary.main;
       const secondary = theme.palette.secondary.main;
 
+      // Layers ordered low -> high frequency: bass (60-250Hz) to air/treble (3.5-12kHz)
       const layers = [
-        { freq: 0.0045, speed: 0.85, phase: 0.0, scale: 1.0, color: primary, topA: 0.22, botA: 0.0 },
-        { freq: 0.0068, speed: -1.1, phase: 1.7, scale: 0.82, color: secondary, topA: 0.18, botA: 0.0 },
-        { freq: 0.0092, speed: 1.45, phase: 3.1, scale: 0.65, color: primary, topA: 0.14, botA: 0.0 },
-        { freq: 0.0032, speed: -0.6, phase: 4.5, scale: 1.15, color: secondary, topA: 0.12, botA: 0.0 },
+        { freq: 0.0032, speed: -0.6, phase: 4.5, scale: 1.15, color: secondary, topA: 0.14, botA: 0.0 },
+        { freq: 0.0048, speed: 0.85, phase: 0.0, scale: 1.0, color: primary, topA: 0.22, botA: 0.0 },
+        { freq: 0.0072, speed: -1.1, phase: 1.7, scale: 0.84, color: secondary, topA: 0.18, botA: 0.0 },
+        { freq: 0.0105, speed: 1.45, phase: 3.1, scale: 0.68, color: primary, topA: 0.16, botA: 0.0 },
       ];
 
-      for (const l of layers) {
+      for (let idx = 0; idx < layers.length; idx++) {
+        const l = layers[idx];
+        const baseH = maxH * waveBandsRef.current[idx];
         ctx.beginPath();
         const stepX = Math.max(8, Math.floor(w / 90));
         ctx.moveTo(0, h);

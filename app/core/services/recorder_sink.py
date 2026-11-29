@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +161,7 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         # speaking-indicator source of truth (0.4s activity window).
         self._last_packet_at: dict[int, float] = {}
         self._last_level: dict[int, float] = {}
+        self._band_bufs: dict[int, deque[np.ndarray]] = {}
         self._chunks_meta: list[dict[str, Any]] = []
         self._timeline: dict[int, list[list[Any]]] = {}
 
@@ -191,6 +193,40 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                     if lvl > best:
                         best = lvl
             return best
+
+    def snapshot_bands(self, max_age_s: float = 0.45) -> list[float]:
+        """Compute 4-band FFT spectrum [low, low_mid, high_mid, high] in [0, 1]."""
+        now = time.monotonic()
+        active_chunks: list[np.ndarray] = []
+        with self._lock:
+            for uid, t in self._last_packet_at.items():
+                if uid > 0 and (now - t) < max_age_s:
+                    buf = self._band_bufs.get(uid)
+                    if buf:
+                        active_chunks.append(np.concatenate(list(buf)))
+        if not active_chunks:
+            return [0.0, 0.0, 0.0, 0.0]
+
+        band_ranges = ((60.0, 250.0), (250.0, 1000.0), (1000.0, 3500.0), (3500.0, 12000.0))
+        band_gains = (2.4, 2.8, 3.8, 5.2)
+        best = [0.0, 0.0, 0.0, 0.0]
+        for samples in active_chunks:
+            n = len(samples)
+            if n < 256:
+                continue
+            windowed = samples.astype(np.float32) * np.hanning(n)
+            spec = np.abs(np.fft.rfft(windowed))
+            freqs = np.fft.rfftfreq(n, 1.0 / PCM_RATE)
+            norm = n * 0.35 * 32768.0
+            for idx, ((lo, hi), gain) in enumerate(zip(band_ranges, band_gains, strict=True)):
+                mask = (freqs >= lo) & (freqs < hi)
+                if not np.any(mask):
+                    continue
+                energy = float(np.sqrt(np.sum(spec[mask] ** 2))) / norm
+                val = min(1.0, (energy**0.55) * gain)
+                if val > best[idx]:
+                    best[idx] = val
+        return best
 
     def snapshot_chunks(self) -> tuple[list[dict[str, Any]], dict[int, str]]:
         with self._lock:
@@ -339,6 +375,11 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                 if len(samples) > 0:
                     rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
                     self._last_level[uid] = min(1.0, rms / 6000.0)
+                    buf = self._band_bufs.get(uid)
+                    if buf is None:
+                        buf = deque(maxlen=3)
+                        self._band_bufs[uid] = buf
+                    buf.append(samples.copy())
                 self._frame_count[uid] = cur_f + frames_count
                 self._frames += frames_count
                 self._last_time[uid] = now

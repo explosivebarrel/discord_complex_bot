@@ -73,16 +73,23 @@ function RecordTab({
   active,
   speaking,
   audioLevel,
+  audioBands,
 }: {
   guildId: string;
   active: RecordingActive | null;
   speaking: Set<string>;
   audioLevel: number;
+  audioBands: [number, number, number, number];
 }) {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, height: "100%" }}>
       {active ? (
-        <ParticipantGraph active={active} speaking={speaking} audioLevel={audioLevel} />
+        <ParticipantGraph
+          active={active}
+          speaking={speaking}
+          audioLevel={audioLevel}
+          audioBands={audioBands}
+        />
       ) : (
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, p: 3 }}>
           <Card sx={{ maxWidth: 480, width: "100%" }}>
@@ -477,6 +484,7 @@ export function RecorderPage() {
   const { data: active } = useRecordingActive(gid);
   const [speaking, setSpeaking] = useState<Set<string>>(new Set());
   const [audioLevel, setAudioLevel] = useState(0);
+  const [audioBands, setAudioBands] = useState<[number, number, number, number]>([0, 0, 0, 0]);
   const [drafts, setDrafts] = useState<DraftSegment[]>([]);
   const draftSeqRef = useRef(0);
   const [liveTranscript, setLiveTranscript] = useState(false);
@@ -493,6 +501,11 @@ export function RecorderPage() {
         });
       } else if (e.type === "recording_level") {
         setAudioLevel(e.level);
+        if (Array.isArray(e.bands) && e.bands.length === 4) {
+          setAudioBands([e.bands[0], e.bands[1], e.bands[2], e.bands[3]]);
+        } else {
+          setAudioBands([e.level, e.level, e.level, e.level]);
+        }
       } else if (e.type === "recording_draft") {
         setDrafts((prev) => {
           const seen = new Set(prev.map((d) => d.seq));
@@ -506,6 +519,7 @@ export function RecorderPage() {
         if (e.state === null) {
           setSpeaking(new Set());
           setAudioLevel(0);
+          setAudioBands([0, 0, 0, 0]);
         } else if (Array.isArray(e.state.speaking)) {
           setSpeaking(new Set(e.state.speaking.map(String)));
         }
@@ -651,7 +665,13 @@ export function RecorderPage() {
       scroll={false}
     >
       {tab === "record" ? (
-        <RecordTab guildId={gid} active={active ?? null} speaking={speaking} audioLevel={audioLevel} />
+        <RecordTab
+          guildId={gid}
+          active={active ?? null}
+          speaking={speaking}
+          audioLevel={audioLevel}
+          audioBands={audioBands}
+        />
       ) : (
         <RecordingsTab guildId={gid} filters={filters} onFiltersChange={setFilters} />
       )}

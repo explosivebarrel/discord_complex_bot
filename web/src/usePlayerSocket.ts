@@ -7,7 +7,7 @@ import { addNotification, loadRecentNotifications } from "./useNotifications";
 export type RecorderEvent =
   | { type: "recording_state"; state: RecordingActive | null }
   | { type: "recording_speaking"; user_id: string; username: string; speaking: boolean }
-  | { type: "recording_level"; level: number }
+  | { type: "recording_level"; level: number; bands?: [number, number, number, number] }
   | { type: "recording_draft"; recording_id: number; segments: import("./api").DraftSegment[] };
 
 interface SocketEntry {

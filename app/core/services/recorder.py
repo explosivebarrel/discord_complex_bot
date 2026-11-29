@@ -718,6 +718,7 @@ class RecorderService:
         changes + live voice level; every ~4s also push the full recording state."""
         tick = 0
         last_level = 0.0
+        last_bands = [0.0, 0.0, 0.0, 0.0]
         while True:
             await asyncio.sleep(0.2)
             tick += 1
@@ -743,12 +744,23 @@ class RecorderService:
                         session.speaking.discard(uid)
                         await self._broadcast_speaking(session.guild_id, uid, name, False)
                 level = sink.snapshot_level() if hasattr(sink, "snapshot_level") else (0.5 if active else 0.0)
+                bands = (
+                    sink.snapshot_bands() if hasattr(sink, "snapshot_bands") else [level, level, level, level]
+                )
+                bands_changed = any(abs(b - lb) >= 0.04 for b, lb in zip(bands, last_bands, strict=True))
                 if self.hub is not None and (
-                    abs(level - last_level) >= 0.05 or (level == 0.0 and last_level > 0.0)
+                    abs(level - last_level) >= 0.05
+                    or bands_changed
+                    or (level == 0.0 and (last_level > 0.0 or any(lb > 0.0 for lb in last_bands)))
                 ):
                     last_level = level
+                    last_bands = list(bands)
                     await self.hub.broadcast(
-                        {"type": "recording_level", "level": round(level, 3)},
+                        {
+                            "type": "recording_level",
+                            "level": round(level, 3),
+                            "bands": [round(b, 3) for b in bands],
+                        },
                         guild_id=session.guild_id,
                     )
             except asyncio.CancelledError:
