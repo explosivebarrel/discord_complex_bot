@@ -280,6 +280,7 @@ class RecorderService:
             await asyncio.to_thread(sink.cleanup)
             await self.db.update_recording_status(row["id"], "failed", error=str(exc)[:500])
             raise RecordingError(f"Failed to connect: {exc}") from exc
+        sink.reset_t0()
         vc.listen(sink)
         state = getattr(vc, "_connection", None)
         logger.info(

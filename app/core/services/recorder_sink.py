@@ -164,6 +164,11 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
         self._dumps: dict[tuple[int, str], Any] = {}
         self._lock = threading.Lock()
 
+    def reset_t0(self) -> None:
+        """Align the timeline origin after voice connect completes."""
+        with self._lock:
+            self._t0 = time.monotonic()
+
     def snapshot_users(self) -> dict[int, str]:
         with self._lock:
             return dict(self._users)
@@ -295,12 +300,29 @@ class SpeakerSink(_BaseAudioSink):  # type: ignore[misc]
                 self._chunk_idx[uid] = idx + 1
                 in_chunk = False
 
-            if not in_chunk:
-                self._in_chunk[uid] = True
-                self._chunk_start_time[uid] = now
-                self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
-
             try:
+                # Pad initial offset and speech pauses with silence so every speaker's
+                # WAV stays locked to the shared call timeline (t0 = 0.000).
+                expected_t = self._frame_count.get(uid, 0) / PCM_RATE
+                gap_s = now - expected_t
+                if gap_s > 0.04:
+                    gap_frames = int(gap_s * PCM_RATE)
+                    if gap_frames > 0:
+                        wf = self._files[uid]
+                        remaining = gap_frames
+                        silence_1s = b"\x00" * (PCM_RATE * 2)
+                        while remaining > 0:
+                            step = min(remaining, PCM_RATE)
+                            wf.writeframes(silence_1s if step == PCM_RATE else b"\x00" * (step * 2))
+                            remaining -= step
+                        self._frame_count[uid] = self._frame_count.get(uid, 0) + gap_frames
+                        self._frames += gap_frames
+
+                if not in_chunk:
+                    self._in_chunk[uid] = True
+                    self._chunk_start_time[uid] = now
+                    self._chunk_start_frame[uid] = self._frame_count.get(uid, 0)
+
                 self._files[uid].writeframes(pcm_mono)
                 self._frame_count[uid] = self._frame_count.get(uid, 0) + frames_count
                 self._frames += frames_count

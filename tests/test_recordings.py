@@ -220,6 +220,25 @@ def test_speaker_sink_records_first_packet_offset(tmp_path: Path) -> None:
     assert sink._first_offset[2] >= sink._first_offset[1] + 0.04
 
 
+def test_speaker_sink_pads_silence_for_start_delay_and_pauses(tmp_path: Path) -> None:
+    import time
+    import wave
+
+    sink = _make_sink(tmp_path)
+    time.sleep(0.08)
+    # 20ms stereo 48kHz frame = 960 stereo samples * 4 bytes
+    pcm = b"\x01\x00\x01\x00" * 960
+    sink.write(_fake_user(1), _fake_voice_data(pcm))
+    time.sleep(0.08)
+    sink.write(_fake_user(1), _fake_voice_data(pcm))
+    sink.cleanup()
+
+    with wave.open(str(tmp_path / "1.wav"), "rb") as wf:
+        total_s = wf.getnframes() / wf.getframerate()
+    # 0.08s start delay + 0.02s frame + ~0.06s pause + 0.02s frame -> >= 0.14s
+    assert total_s >= 0.14
+
+
 # --- RecorderService guards ---
 
 
@@ -585,11 +604,12 @@ def test_speaker_sink_creates_chunks_on_speech_gaps(tmp_path: Path) -> None:
     sink.write(u1, _fake_voice_data(b"\x00\x00\x00\x00" * 30))
     sink.cleanup()
 
-    # Master file contains all 80 frames
+    # Master file contains speech frames plus padded silence for the 0.15s gap
     with wave.open(str(tmp_path / "1.wav"), "rb") as wf:
-        assert wf.getnframes() == 80
+        total_frames = wf.getnframes()
+        assert total_frames > 5000
 
-    # Chunks metadata has 2 chunks
+    # Chunks metadata has 2 chunks aligned to the padded master WAV
     chunks_file = tmp_path / "chunks.json"
     assert chunks_file.is_file()
     meta = json.loads(chunks_file.read_text(encoding="utf-8"))
@@ -597,6 +617,7 @@ def test_speaker_sink_creates_chunks_on_speech_gaps(tmp_path: Path) -> None:
     assert meta[0]["chunk_index"] == 0 and meta[0]["user_id"] == 1
     assert meta[1]["chunk_index"] == 1 and meta[1]["user_id"] == 1
     assert meta[1]["offset_start"] > meta[0]["offset_end"]
+    assert meta[1]["frame_offset"] + meta[1]["frame_count"] == total_frames
 
 
 async def test_recording_api_full_crud_and_retranscribe(recordings_api, db, config) -> None:
