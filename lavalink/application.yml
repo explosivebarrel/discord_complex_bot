@@ -100,7 +100,9 @@ logging:
   level:
     root: INFO
     lavalink: INFO
+    # Suppress healthcheck GET /version spam every 5s in production logs.
+    lavalink.server.io.RequestLoggingFilter: WARN
     # Print the OAuth login URL and the resulting refresh token.
     dev.lavalink.youtube.http.YoutubeOauth2Handler: INFO
-    # Yandex Music search is flaky; DEBUG shows the real HTTP cause.
-    com.github.topi314.lavasrc: DEBUG
+    # Keep LavaSrc at INFO (DEBUG dumps full Yandex Music JSON responses).
+    com.github.topi314.lavasrc: INFO
