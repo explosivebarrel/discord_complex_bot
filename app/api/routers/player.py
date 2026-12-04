@@ -419,9 +419,13 @@ async def _run_search(
             raise HTTPException(status_code=502, detail=f"Radio search failed: {exc}") from exc
     if source == "archive":
         try:
-            return await archive_search(q)
+            arch_rows = await archive_search(q)
         except ExternalSearchError as exc:
             raise HTTPException(status_code=502, detail=f"Archive search failed: {exc}") from exc
+        if performer:
+            needle = q.strip().casefold()
+            arch_rows = [r for r in arch_rows if music._author_matches(r, needle)]  # noqa: SLF001
+        return arch_rows
     if source == "local":
         # TrackInfo-compatible rows: the panel Queue button enqueues
         # {query: uri, source: "local"} against MusicService.enqueue.
@@ -463,7 +467,7 @@ async def _run_search(
         merged = [*yt_res, *sc_res, *ym_res, *vk_res, *arch_res]
         if not performer:
             merged = [*merged, *radio_res]
-        if not merged:
+        if not merged and all(isinstance(r, BaseException) for r in found):
             raise HTTPException(status_code=502, detail="All sources failed. Try again in a moment.")
         return merged
     try:

@@ -36,7 +36,7 @@ export interface SearchBarProps {
   searching: boolean;
   enqueueing: string | null;
   enqueue: (key: string, body: EnqueueBody) => void;
-  doSearch: () => void;
+  doSearch: (q?: string, src?: string, asPerformer?: boolean) => void;
   sourceAvailable: (id: string) => boolean;
   uploading: string | null;
   fileInputRef: MutableRefObject<HTMLInputElement | null>;

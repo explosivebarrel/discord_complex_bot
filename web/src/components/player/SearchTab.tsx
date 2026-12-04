@@ -198,6 +198,7 @@ export function SearchBar({
               onClick={() => {
                 setSource(s.id);
                 setResults(null);
+                if (hasQuery) doSearch(query, s.id, performer);
               }}
               sx={{ flexShrink: 0 }}
             />
@@ -218,8 +219,10 @@ export function SearchBar({
           color={performer ? "secondary" : "default"}
           variant={performer ? "filled" : "outlined"}
           onClick={() => {
-            setPerformer(!performer);
+            const next = !performer;
+            setPerformer(next);
             setResults(null);
+            if (hasQuery) doSearch(query, source, next);
           }}
           sx={{ flexShrink: 0 }}
         />

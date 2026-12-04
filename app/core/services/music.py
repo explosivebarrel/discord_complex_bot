@@ -461,9 +461,16 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
 
     @staticmethod
     def _author_matches(row: dict[str, Any], needle: str) -> bool:
-        # Whole-word match: a band name must not match longer words in an
-        # author ("кино" vs the "Киновселенная" movie channel).
-        return re.search(rf"\b{re.escape(needle)}\b", (row.get("author") or "").casefold()) is not None
+        norm_needle = " ".join(needle.casefold().replace("ё", "е").split())
+        if not norm_needle:
+            return True
+        author = " ".join((row.get("author") or "").casefold().replace("ё", "е").split())
+        if not author:
+            return False
+        # Whole-word boundaries without breaking names containing symbols (e.g. $uicideboy$, AC/DC).
+        left = r"(?<!\w)" if (norm_needle[0].isalnum() or norm_needle[0] == "_") else r"(?<!\S)"
+        right = r"(?!\w)" if (norm_needle[-1].isalnum() or norm_needle[-1] == "_") else r"(?!\S)"
+        return re.search(rf"{left}{re.escape(norm_needle)}{right}", author) is not None
 
     async def search(
         self, query: str, limit: int = 10, source: str = "yt", performer: bool = False
@@ -490,7 +497,7 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
         result = await self._search_with_retry(query, source)
         # The Lavalink-side sources (Yandex Music) have no artist-only flag:
         # take a wide page and keep the author matches.
-        cap = limit * 4 if performer else limit
+        cap = max(limit * 5, 25) if performer else limit
         tracks = (result.tracks if isinstance(result, wavelink.Playlist) else result)[:cap]
         for t in tracks:
             self.track_cache[t.encoded] = t._raw_data  # noqa: SLF001 - reuse the payload Lavalink already returned
