@@ -46,17 +46,17 @@ sleep_quiet() {
 }
 
 while true; do
-  if probe; then new=true; else new=false; fi
   alive=false
   if [ -n "$java_pid" ] && kill -0 "$java_pid" 2>/dev/null; then alive=true; fi
-  if [ "$new" != "$verdict" ] || [ "$alive" = false ]; then
-    echo "[supervise] youtube reachable=$new (was $verdict), lavalink alive=$alive"
+  if [ "$alive" = false ]; then
+    if probe; then new=true; else new=false; fi
+    echo "[supervise] lavalink alive=$alive, youtube reachable=$new"
     stop_java
     verdict=$new
     start_java
-    # A network that died between probes crashes an enabled plugin right
-    # after boot; re-probe once during the grace window instead of staying
-    # down for the whole interval.
+    # A network that died between probe and boot crashes an enabled plugin
+    # right after startup; re-probe once during the grace window instead of
+    # staying down for the whole interval.
     sleep_quiet "$BOOT_GRACE"
     if ! kill -0 "$java_pid" 2>/dev/null; then
       wait "$java_pid" 2>/dev/null

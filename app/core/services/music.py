@@ -239,10 +239,11 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
         """Re-register an existing player's voice with the (re)started node.
 
         A Lavalink restart wipes its sessions while the Discord-side voice
-        client survives, so a fresh channel.connect is impossible ("already
-        connected"). Re-sending the same voice state makes Discord hand the
-        voice server payload over again and the player joins the new
-        session. Returns None when the Discord voice state is gone too.
+        client survives; ``player.connect(reconnect=True)`` often skips
+        re-sending the voice payload to the new Lavalink session, leaving the
+        player "playing" into the void with no audio. Force-disconnecting and
+        re-connecting cleanly guarantees Discord issues a fresh voice server
+        handshake for the new session.
         """
         player = self.get_player(guild_id)
         if player is None:
@@ -254,8 +255,13 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
             channel = me.voice.channel if me is not None and me.voice is not None else None
         if channel is None:
             return None
-        await player.connect(reconnect=True, self_deaf=True)
-        return player
+        vol = getattr(player, "volume", 100)
+        with contextlib.suppress(Exception):
+            await player.disconnect(force=True)
+        await asyncio.sleep(0.3)
+        fresh = await channel.connect(cls=wavelink.Player, self_deaf=True)
+        await fresh.set_volume(vol)
+        return fresh
 
     async def _resync_one(self, guild_id: int, item: QueueItem | None, force: bool = False) -> None:
         guild = self.get_guild(guild_id)
