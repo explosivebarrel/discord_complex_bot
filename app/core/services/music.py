@@ -362,6 +362,7 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
 
     async def _run_ytdlp(self, args: list[str], attempts: int = 3, label: str = "The site") -> str:
         last_error = ""
+        cmd_timeout = 12 if "--flat-playlist" in args else 60
         for attempt in range(attempts):
             process = await asyncio.create_subprocess_exec(
                 "yt-dlp",
@@ -370,12 +371,18 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=cmd_timeout)
             except asyncio.TimeoutError:
                 process.kill()
                 await process.wait()
                 last_error = "timed out"
                 continue
+            except BaseException:
+                # Ensure cancelled search tasks (e.g. wait_for in source="all") do not leak yt-dlp processes.
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+                raise
             if process.returncode == 0:
                 return stdout.decode(errors="replace")
             last_error = (stderr or b"").decode(errors="replace")
@@ -394,7 +401,9 @@ class MusicService(MusicEffectsMixin, MusicSleepMixin, MusicPlaylistMixin, Music
     async def _ytdlp_search(self, query: str, limit: int, prefix: str, source: str) -> list[dict[str, Any]]:
         label = "SoundCloud" if source == "sc" else "YouTube"
         out = await self._run_ytdlp(
-            ["--flat-playlist", "--print-json", "--no-warnings", f"{prefix}{limit}:{query}"], label=label
+            ["--flat-playlist", "--print-json", "--no-warnings", f"{prefix}{limit}:{query}"],
+            attempts=1,
+            label=label,
         )
         tracks: list[dict[str, Any]] = []
         for line in out.splitlines():

@@ -441,14 +441,14 @@ async def _run_search(
             )
         return rows
     if source == "all":
-        # One broken source must not fail the whole search.
+        # One broken or blocked source must not stall or fail the whole search.
         found = await asyncio.gather(
-            music.search(q, limit=5, source="yt", performer=performer),
-            music.search(q, limit=4, source="sc", performer=performer),
-            music.search(q, limit=4, source="ym", performer=performer),
-            music.search(q, limit=4, source="vk", performer=performer),
-            radio_search(q, limit=3),
-            archive_search(q, limit=3),
+            asyncio.wait_for(music.search(q, limit=5, source="yt", performer=performer), timeout=6.0),
+            asyncio.wait_for(music.search(q, limit=4, source="sc", performer=performer), timeout=6.0),
+            asyncio.wait_for(music.search(q, limit=4, source="ym", performer=performer), timeout=6.0),
+            asyncio.wait_for(music.search(q, limit=4, source="vk", performer=performer), timeout=6.0),
+            asyncio.wait_for(radio_search(q, limit=3), timeout=6.0),
+            asyncio.wait_for(archive_search(q, limit=3), timeout=6.0),
             return_exceptions=True,
         )
         rows = (r if isinstance(r, list) else [] for r in found)
@@ -457,13 +457,6 @@ async def _run_search(
             # The archive rows come unfiltered from their own search.
             needle = q.strip().casefold()
             arch_res = [r for r in arch_res if music._author_matches(r, needle)]  # noqa: SLF001
-        # Only yt/sc go through yt-dlp at play time; probe them so the panel
-        # can mark HLS-only and DRM tracks before the user queues them.
-        to_probe = [r for r in (*yt_res, *sc_res) if r.get("uri")]
-        probes = await asyncio.gather(*(music.probe_stream(r["uri"]) for r in to_probe))
-        for row, verdict in zip(to_probe, probes):
-            if verdict in ("hls", "drm"):
-                row["issue"] = verdict
         merged = [*yt_res, *sc_res, *ym_res, *vk_res, *arch_res]
         if not performer:
             merged = [*merged, *radio_res]
