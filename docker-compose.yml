@@ -12,7 +12,7 @@ services:
     # restarts Lavalink only when the verdict flips (see supervise.sh).
     entrypoint: ["/bin/sh", "/opt/Lavalink/supervise.sh"]
     environment:
-      _JAVA_OPTIONS: "-Xmx256M"
+      _JAVA_OPTIONS: "-Xms128M -Xmx512M -XX:+ExitOnOutOfMemoryError"
       LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?set LAVALINK_PASSWORD in .env}
       # Google OAuth for the youtube-source plugin; empty on first start
       YOUTUBE_REFRESH_TOKEN: ${YOUTUBE_REFRESH_TOKEN:-}

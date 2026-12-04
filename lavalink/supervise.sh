@@ -11,7 +11,7 @@ set -u
 
 PROBE_URL="${PROBE_URL:-https://www.youtube.com}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT:-10}"
-CHECK_INTERVAL="${CHECK_INTERVAL:-300}"
+CHECK_INTERVAL="${CHECK_INTERVAL:-5}"
 BOOT_GRACE="${BOOT_GRACE:-30}"
 
 probe() { curl -s -o /dev/null --max-time "$PROBE_TIMEOUT" "$PROBE_URL"; }
@@ -49,9 +49,15 @@ while true; do
   alive=false
   if [ -n "$java_pid" ] && kill -0 "$java_pid" 2>/dev/null; then alive=true; fi
   if [ "$alive" = false ]; then
+    if [ -n "$java_pid" ]; then
+      wait "$java_pid" 2>/dev/null
+      rc=$?
+      echo "[supervise] Lavalink exited unexpectedly (code=$rc), restarting in 2s"
+      java_pid=""
+      sleep_quiet 2
+    fi
     if probe; then new=true; else new=false; fi
-    echo "[supervise] lavalink alive=$alive, youtube reachable=$new"
-    stop_java
+    echo "[supervise] youtube reachable=$new, starting Lavalink"
     verdict=$new
     start_java
     # A network that died between probe and boot crashes an enabled plugin
@@ -60,7 +66,8 @@ while true; do
     sleep_quiet "$BOOT_GRACE"
     if ! kill -0 "$java_pid" 2>/dev/null; then
       wait "$java_pid" 2>/dev/null
-      echo "[supervise] Lavalink exited right after boot"
+      rc=$?
+      echo "[supervise] Lavalink exited right after boot (code=$rc)"
       java_pid=""
       if probe; then new=true; else new=false; fi
       if [ "$new" != "$verdict" ]; then
