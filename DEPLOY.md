@@ -16,12 +16,10 @@ numbers self-hosted gateways from 8101 — check occupancy with `ss -tlnp`).
 
 ## Requirements
 
-- A Linux VPS, 4 GB RAM recommended (Lavalink ~1 GB, app + vk-resolver ~1 GB)
-  — see the hosting notes in this repo's history; RU-network caveats in
-  [FAQ.md](FAQ.md).
+- A Linux VPS, 4 GB RAM recommended (Lavalink ~1 GB, app + vk-resolver ~1 GB).
 - Docker + Compose.
 - A DNS record for `bot.domain` pointing at the server (A record, **grey
-  cloud** if you use Cloudflare — see FAQ "redirect loop").
+  cloud** / DNS-only if you use Cloudflare, or Full strict SSL mode).
 
 ## Bring-up
 
